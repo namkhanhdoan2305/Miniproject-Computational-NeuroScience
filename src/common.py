@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -91,6 +92,26 @@ def load_config(path=DEFAULT_CONFIG):
     mapping = config.setdefault("mapping", {})
     mapping.setdefault("windows", {"N1_P2": [0.1, 0.2], "N2": [0.2, 0.3], "P300": [0.3, 0.6], "Late": [0.6, 0.8]})
     return config
+
+
+def deep_merge(base, overrides):
+    """Return a new dict: base with nested overrides applied; neither input is mutated."""
+    out = copy.deepcopy(base)
+    for key, value in (overrides or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def model_grid(config, model_key):
+    """Candidate override dicts for a model; [{}] (the base config) when tuning is off or the grid is empty."""
+    tuning = config.get("tuning") or {}
+    if not tuning.get("enabled", False):
+        return [{}]
+    grid = (tuning.get("grids") or {}).get(model_key) or []
+    return copy.deepcopy(list(grid)) or [{}]
 
 
 def artifact_dir(config):

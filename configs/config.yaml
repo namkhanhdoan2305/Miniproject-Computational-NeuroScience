@@ -107,13 +107,26 @@ deep_learning:
     f1: 8
     d: 2
     f2: 16
-    kern_length: 64
+    kern_length: 125  # half of the 250 Hz sampling rate (EEGNet sfreq/2 rule)
   shallow_convnet:
     n_filters_time: 40
     n_filters_spat: 40
     filter_time_length: 25
     pool_time_length: 75
     pool_time_stride: 15
+tuning:
+  enabled: true
+  metric: inner_val_ap  # selection criterion, never a test metric
+  grids:  # each candidate = nested config overrides deep-merged into a copy of the config
+    lda: []  # shrinkage="auto" already self-tunes -> single default candidate
+    svm: [{training: {svm_c: 0.3}}, {training: {svm_c: 1.0}}, {training: {svm_c: 3.0}}, {training: {svm_c: 10.0}}]
+    logistic_regression: [{training: {logistic_c: 0.01}}, {training: {logistic_c: 0.1}}, {training: {logistic_c: 1.0}}, {training: {logistic_c: 10.0}}]
+    random_forest: [{training: {rf_min_samples_leaf: 1}}, {training: {rf_min_samples_leaf: 2}}, {training: {rf_min_samples_leaf: 5}}, {training: {rf_min_samples_leaf: 10}}]
+    xdawn_riemann: [{xdawn: {n_components: 2, logistic_c: 0.1}}, {xdawn: {n_components: 2, logistic_c: 1.0}}, {xdawn: {n_components: 4, logistic_c: 0.1}}, {xdawn: {n_components: 4, logistic_c: 1.0}}]
+    mlp: &dl_grid [{deep_learning: {learning_rate: 0.001, dropout: 0.25}}, {deep_learning: {learning_rate: 0.001, dropout: 0.5}}, {deep_learning: {learning_rate: 0.0003, dropout: 0.25}}, {deep_learning: {learning_rate: 0.0003, dropout: 0.5}}]
+    eegnet: *dl_grid
+    eegnet_attention: *dl_grid
+    shallow_convnet: *dl_grid
 mapping:
   windows:
     N1_P2: [0.1, 0.2]

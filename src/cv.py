@@ -7,6 +7,7 @@ the outer-test subjects with the same fitted model at both the default and the t
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import time
 from dataclasses import asdict, dataclass
@@ -16,7 +17,7 @@ import pandas as pd
 from sklearn.metrics import (accuracy_score, average_precision_score, balanced_accuracy_score, f1_score,
                              precision_score, recall_score)
 
-from .common import LOGGER, artifact_dir, fingerprint, read_json, write_json
+from .common import LOGGER, artifact_dir, deep_merge, fingerprint, model_grid, read_json, write_json
 from .data import Dataset, build_input
 from .evaluation import METRICS, classification_metrics, group_splits
 from .models.registry import get_spec
@@ -24,7 +25,7 @@ from .thresholding import split_inner_subjects, tune_threshold
 
 THRESHOLD_METRICS = ("accuracy", "balanced_accuracy", "precision", "recall", "f1")
 TUNED_COLUMNS = tuple(f"{m}_tuned" for m in THRESHOLD_METRICS)
-FOLD_INFO_COLUMNS = ("fold", "n_test", "threshold_default", "threshold_tuned", "inner_train_f1_tuned",
+FOLD_INFO_COLUMNS = ("fold", "params", "n_candidates", "n_test", "threshold_default", "threshold_tuned", "inner_train_f1_tuned",
                      "inner_val_f1_tuned", "inner_val_ap", "fit_seconds")
 SUBJECT_INFO_COLUMNS = ("subject", "fold", "n_trials", "n_target")
 OOF_COLUMNS = ("trial_index", "subject", "fold", "y_true", "score", "y_pred", "y_pred_tuned")
@@ -105,6 +106,9 @@ def config_hash(config: dict, spec: RunSpec, ds: Dataset) -> str:
         "preprocessing": {k: v for k, v in (config.get("preprocessing") or {}).items() if k != "n_jobs"},
         "features": config.get("features"),
         "seed": config["seed"],
+        "tuning": {"enabled": bool((config.get("tuning") or {}).get("enabled", False)),
+                   "metric": (config.get("tuning") or {}).get("metric"),
+                   "grid": model_grid(config, spec.model)},  # only this model's own grid
     }
     if get_spec(spec.model).family == "DL":
         payload["deep_learning"] = config["deep_learning"]
@@ -141,26 +145,56 @@ def _metric_row(y, scores, pred, pred_tuned) -> dict:
     return row
 
 
-def _run_fold(config, model, x, y, groups, k, train, test, device):
-    """Fit on inner-train, tune on inner-val, score outer-test.
+def _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device):
+    """Fit one candidate (overrides deep-merged into a config copy) on inner-train; returns (est, seconds)."""
+    cfg = deep_merge(config, candidate)
+    if model.family == "DL":
+        from .dl.estimator import seed_everything
+        seed_everything(int(cfg["seed"]) + k)
+    started = time.perf_counter()
+    est = model.build(cfg, device).fit(x[in_tr], y[in_tr], x[in_val], y[in_val])
+    return est, time.perf_counter() - started
+
+
+def _select_candidate(config, model, x, y, in_tr, in_val, k, device):
+    """Fit every grid candidate on inner-train and keep the best by inner-val AP (ties -> first, NaN = worst).
+
+    Returns (estimator, candidate, n_candidates, total_fit_seconds).
+    """
+    grid = model_grid(config, model.key)
+    best = None
+    total = 0.0
+    for cand in grid:
+        est, seconds = _fit_candidate(config, model, cand, x, y, in_tr, in_val, k, device)
+        total += seconds
+        ap = float(average_precision_score(y[in_val], est.score(x[in_val])))
+        key = -np.inf if np.isnan(ap) else ap
+        if best is None or key > best[0]:
+            best = (key, est, cand)
+    return best[1], best[2], len(grid), total
+
+
+def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=None):
+    """Select (or reuse `candidate`) on inner-val, tune the threshold, score outer-test.
 
     Returns (estimator, fold metric row, test scores, default predictions, tuned predictions).
     """
-    if model.family == "DL":
-        from .dl.estimator import seed_everything
-        seed_everything(int(config["seed"]) + k)
     in_tr_rel, in_val_rel, _ = split_inner_subjects(
         groups[train], y[train], float(config["deep_learning"]["val_fraction"]), int(config["seed"]) + k)
     in_tr, in_val = train[in_tr_rel], train[in_val_rel]
-    started = time.perf_counter()
-    est = model.build(config, device).fit(x[in_tr], y[in_tr], x[in_val], y[in_val])
-    fit_seconds = time.perf_counter() - started
+    if candidate is None:
+        est, candidate, n_candidates, fit_seconds = _select_candidate(config, model, x, y, in_tr, in_val, k, device)
+    else:
+        est, fit_seconds = _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device)
+        n_candidates = 1
     s_val = est.score(x[in_val])
     t, val_f1 = tune_threshold(y[in_val], s_val, "f1")
     s_tr = est.score(x[in_tr])
     s_test = est.score(x[test])
     row = {
         "fold": k,
+        "params": json.dumps(candidate, sort_keys=True),
+        "n_candidates": int(n_candidates),
         "n_test": int(len(test)),
         "threshold_default": float(est.default_threshold),
         "threshold_tuned": float(t),
@@ -224,7 +258,7 @@ def run_cv(config: dict, ds: Dataset, spec: RunSpec, device: str = "auto", overw
         pd.concat(histories, ignore_index=True).to_csv(run_dir / "history.csv", index=False)
     summary = {"model": model.name, "run_id": spec.run_id, "family": model.family, "input": kind,
                "align": spec.align, "n_params": n_params}
-    for col in folds.columns.drop("fold"):
+    for col in folds.select_dtypes("number").columns.drop("fold"):
         summary[f"{col}_mean"] = float(folds[col].mean())
         summary[f"{col}_std"] = float(folds[col].std(ddof=1))
     result = pd.DataFrame([summary])

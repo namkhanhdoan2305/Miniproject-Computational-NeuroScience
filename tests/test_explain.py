@@ -19,6 +19,7 @@ class ExplainTests(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.root = Path(cls._tmp.name)
         cls.config = load_config()
+        cls.config["tuning"]["enabled"] = False
         cls.config["paths"]["artifacts"] = str(cls.root)
         cls.config["training"]["cv_folds"] = 3
         cls.config["deep_learning"]["max_epochs"] = 2

@@ -20,6 +20,7 @@ class RunTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
         self.config = load_config()
+        self.config["tuning"]["enabled"] = False
         self.config["paths"]["artifacts"] = str(self.root)
 
     def test_experiment_catalogue_matches_spec(self):
