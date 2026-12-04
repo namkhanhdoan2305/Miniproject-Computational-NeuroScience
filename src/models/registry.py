@@ -1,0 +1,44 @@
+"""Model registry: one ModelSpec per model key. DL entries extend MODEL_SPECS in a later module."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Literal
+
+from . import lda, logistic_regression, random_forest, svm, xdawn_riemann
+from .estimators import SklearnEstimator
+
+TABULAR_INPUTS = ("features", "features_p300", "features_p300_power", "erp_bins")
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    key: str
+    name: str
+    family: Literal["ML", "DL"]
+    default_input: str
+    accepts: tuple[str, ...]
+    build: Callable[[dict, str], object]  # (config, device) -> estimator
+
+
+def _ml_spec(key, module, accepts, default_input, scale=True):
+    # ML models run on CPU; device is accepted for interface uniformity and ignored.
+    return ModelSpec(
+        key=key, name=module.NAME, family="ML", default_input=default_input, accepts=accepts,
+        build=lambda config, device="cpu", _m=module, _s=scale: SklearnEstimator(lambda: _m.build(config), scale=_s),
+    )
+
+
+MODEL_SPECS: dict[str, ModelSpec] = {
+    "lda": _ml_spec("lda", lda, TABULAR_INPUTS, "features"),
+    "svm": _ml_spec("svm", svm, TABULAR_INPUTS, "features"),
+    "random_forest": _ml_spec("random_forest", random_forest, TABULAR_INPUTS, "features"),
+    "logistic_regression": _ml_spec("logistic_regression", logistic_regression, TABULAR_INPUTS, "features"),
+    "xdawn_riemann": _ml_spec("xdawn_riemann", xdawn_riemann, ("epochs",), "epochs", scale=False),
+}
+
+
+def get_spec(key: str) -> ModelSpec:
+    try:
+        return MODEL_SPECS[key]
+    except KeyError:
+        raise KeyError(f"Unknown model '{key}'. Valid keys: {sorted(MODEL_SPECS)}") from None
