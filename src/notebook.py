@@ -17,6 +17,20 @@ EXPERIMENT_COLUMNS = ["run_id", "f1_mean", "f1_tuned_mean", "balanced_accuracy_t
                       "roc_auc_mean", "average_precision_mean", "inner_val_ap_mean"]
 
 
+def experiment_columns(frame):
+    """EXPERIMENT_COLUMNS present in ``frame``, with ``n_seeds`` and each ``<metric>_seed_std`` next to its metric."""
+    columns = ["run_id"]
+    for column in EXPERIMENT_COLUMNS[1:]:
+        if column in frame.columns:
+            columns.append(column)
+        std = column.removesuffix("_mean") + "_seed_std"
+        if std in frame.columns:
+            columns.append(std)
+    if "n_seeds" in frame.columns:
+        columns.insert(1, "n_seeds")
+    return [c for c in columns if c in frame.columns]
+
+
 def _git(*arguments, cwd=None):
     subprocess.run(["git", *arguments], check=True, cwd=cwd)
 
@@ -103,7 +117,7 @@ def show_experiment(artifacts, name):
         return
     frame = pd.read_csv(path)
     display(Markdown(f"### {name}"))
-    display(frame[[c for c in EXPERIMENT_COLUMNS if c in frame.columns]].round(4))
+    display(frame[experiment_columns(frame)].round(4))
 
 
 def explain_run_ids(artifacts, default=("lda__erp_bins", "eegnet")):

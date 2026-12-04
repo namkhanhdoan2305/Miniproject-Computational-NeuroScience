@@ -122,6 +122,11 @@ That is 20 runs in total over nine models: `lda`, `svm`, `random_forest`, `logis
 ### Implementation notes and caveats
 - **D1 (protocol change):** because ML models are now trained on inner-train (80% of training subjects) instead of 100%, the E0 numbers differ slightly from the progress report. Cite the old figures as "progress report" and the new ones as "E0 (unified protocol)".
 - **D5 (Euclidean Alignment, `__ea` runs):** the alignment matrix R_s = mean(X Xᵀ) / T is computed per subject from that subject's own unlabeled epochs and applied before `erp_bins` / xDAWN / DL. It uses no labels and no data from other subjects, but it is an **offline, transductive** evaluation: the test subject's unlabeled data is used to align it. It is not valid for `features*` inputs (raises `ValueError`).
+- **Equal-budget tuning (D11):** per outer fold, each model picks its hyperparameters on inner-val AP (`tuning` in `configs/config.yaml`; never a test metric). Grids have 4 candidates each (SVM `C`, logistic `C`, random-forest `min_samples_leaf`, xDAWN components x `C`, DL learning rate x dropout); LDA self-tunes (`shrinkage="auto"`) and has a single candidate. `n_candidates` and the chosen `params` are stored per fold.
+- **Seeds (D12):** stochastic models (`random_forest`, all DL) are repeated over `seeds.n = 3` model seeds; tuning runs on seed 0 only and the chosen candidate is reused for the other seeds. `metrics.csv` reports `n_seeds` and `<metric>_seed_std`; per-fold rows carry the `seed`.
+- **Statistics (D13):** `wilcoxon.csv` adds `median_diff`, the rank-biserial effect size `effect_size_rb` and Holm-corrected `p_holm` over the metrics tested.
+- **EEGNet kernel (D14):** `kern_length` is 125 (half of the 250 Hz sampling rate).
+- **Compute cost:** DL costs about 4 candidates + 2 extra seeds = 6 fits per outer fold. For a quick run set `tuning.enabled: false` and `seeds.n: 1` in the config.
 - **Selection without the test set (D10):** the best ML and DL runs are picked by `inner_val_ap_mean`.
 
 ---
@@ -194,3 +199,6 @@ python -m src.explain --run lda__erp_bins
 # 7. Run offline unit tests
 python -m unittest discover -s tests -v
 ```
+
+### Limitations
+- The inner-validation split is used for three things at once: candidate (hyperparameter) choice, the F1 threshold and DL early stopping. Inner-val scores are therefore optimistic; only outer-test scores are unbiased.

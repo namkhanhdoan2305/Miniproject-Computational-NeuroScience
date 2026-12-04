@@ -62,6 +62,17 @@ class NotebookTests(unittest.TestCase):
         shown = [a.args[0] for a in d.call_args_list if isinstance(a.args[0], pd.DataFrame)]
         self.assertEqual(list(shown[0].columns), ["run_id", "f1_mean", "f1_tuned_mean"])
 
+    def test_show_experiment_includes_seed_columns_next_to_metrics(self):
+        (self.root / "comparison").mkdir()
+        pd.DataFrame({"run_id": ["a"], "n_seeds": [3], "f1_mean": [.5], "f1_seed_std": [.01],
+                      "f1_tuned_mean": [.6], "f1_tuned_seed_std": [.02], "extra": [1]}).to_csv(
+            self.root / "comparison" / "E1.csv", index=False)
+        with patch("IPython.display.display") as d:
+            show_experiment(self.root, "E1")
+        shown = [a.args[0] for a in d.call_args_list if isinstance(a.args[0], pd.DataFrame)]
+        self.assertEqual(list(shown[0].columns), ["run_id", "n_seeds", "f1_mean", "f1_seed_std",
+                                                  "f1_tuned_mean", "f1_tuned_seed_std"])
+
     def test_show_run_shows_tables_and_figures(self):
         run = self.root / "runs" / "r1"
         (run / "xai").mkdir(parents=True)
