@@ -97,7 +97,7 @@ Per outer fold the training subjects are split into inner-train (80% of subjects
 | **E3** | Does Euclidean Alignment or xDAWN + Riemannian help across subjects? | `lda__erp_bins__ea`, `xdawn_riemann`, `xdawn_riemann__ea` (`lda__erp_bins` from E2) |
 | **E4a** | Neural classifier on the 785 handcrafted features | `mlp` |
 | **E4b** | End-to-end DL on `[0, 1] s` epochs, with and without EA | `eegnet`, `eegnet__ea`, `shallow_convnet`, `shallow_convnet__ea`, `eegnet_attention`, `eegnet_attention__ea` |
-| **E5** | Best ML vs best DL (selected by `inner_val_ap_mean`), paired Wilcoxon over 42 subjects | no new runs; `src.compare` |
+| **E5** | Best ML vs best DL (selected by `inner_val_ap_select_mean`), paired Wilcoxon over 42 subjects | no new runs; `src.compare` |
 | **E6** | XAI of the best DL run (Integrated Gradients, occlusion, faithfulness) and of `lda__erp_bins` (Haufe patterns), compared with the \|Target − Standard\| ERP map; spatio-temporal cluster permutation test | `src.explain`, `src.mapping` |
 
 That is 20 runs in total over nine models: `lda`, `svm`, `random_forest`, `logistic_regression`, `xdawn_riemann`, `mlp`, `eegnet`, `eegnet_attention`, `shallow_convnet`. A `run_id` is `model[__input][__ea]`; the `__input` part appears only when the input differs from the model default. Inputs: `features` (785), `features_p300` (155), `features_p300_power` (275), `erp_bins` (20 × 50 ms bins × 30 channels = 600), `epochs` (30 × 251).
@@ -127,7 +127,7 @@ That is 20 runs in total over nine models: `lda`, `svm`, `random_forest`, `logis
 - **Statistics (D13):** `wilcoxon.csv` adds `median_diff`, the rank-biserial effect size `effect_size_rb` and Holm-corrected `p_holm` over the metrics tested.
 - **EEGNet kernel (D14):** `kern_length` is 125 (half of the 250 Hz sampling rate).
 - **Compute cost:** DL costs about 4 candidates + 2 extra seeds = 6 fits per outer fold. For a quick run set `tuning.enabled: false` and `seeds.n: 1` in the config.
-- **Selection without the test set (D10):** the best ML and DL runs are picked by `inner_val_ap_mean`.
+- **Selection without the test set (D10):** the best ML and DL runs are picked by `inner_val_ap_select_mean` (the seed-0 chosen candidate's inner-val AP; falls back to `inner_val_ap_mean` for older runs).
 
 ---
 
@@ -201,4 +201,5 @@ python -m unittest discover -s tests -v
 ```
 
 ### Limitations
+- Tuned models' selection score (`inner_val_ap_select_mean`) is a best-of-4 on inner-val, so it is slightly optimistic relative to LDA (a single analytic candidate); the outer test is unaffected.
 - The inner-validation split is used for three things at once: candidate (hyperparameter) choice, the F1 threshold and DL early stopping. Inner-val scores are therefore optimistic; only outer-test scores are unbiased.

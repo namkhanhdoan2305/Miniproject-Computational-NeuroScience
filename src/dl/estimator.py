@@ -242,7 +242,8 @@ class TorchEstimator:
         est = cls(ckpt["key"], config, device)
         module = load_dl_model_module(ckpt["key"])
         est.input_shape = tuple(ckpt["input_shape"])
-        model, est.arch_kwargs = module.build(config, est.input_shape)
+        arch = ckpt["arch_kwargs"]  # rebuild from the checkpoint, not from the current config
+        model, est.arch_kwargs = module.from_kwargs(arch), arch
         model.load_state_dict(ckpt["state_dict"])
         est.model_ = model.to(est.device).eval()
         est.norm_mean, est.norm_std = ckpt["norm_mean"], ckpt["norm_std"]

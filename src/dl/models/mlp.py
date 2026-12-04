@@ -37,4 +37,9 @@ def build(config, input_shape):
         "hidden_dims": tuple(mlp_cfg["hidden_dims"]),
         "dropout": float(dl_cfg["dropout"]),
     }
-    return FeatureMLP(**kwargs), kwargs
+    return from_kwargs(kwargs), kwargs
+
+
+def from_kwargs(kwargs):
+    """Rebuild the network from saved architecture kwargs (used when loading a checkpoint)."""
+    return FeatureMLP(**kwargs)

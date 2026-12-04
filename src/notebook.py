@@ -121,7 +121,7 @@ def show_experiment(artifacts, name):
 
 
 def explain_run_ids(artifacts, default=("lda__erp_bins", "eegnet")):
-    """Run ids for E6: ``lda__erp_bins`` plus the best E4b run (highest inner_val_ap_mean; never the MLP).
+    """Run ids for E6: ``lda__erp_bins`` plus the best E4b run (highest inner_val_ap_select_mean; never the MLP).
 
     Only runs with a done.json are returned; falls back to ``default`` when no E4b run can be selected.
     """

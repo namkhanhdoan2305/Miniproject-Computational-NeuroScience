@@ -118,7 +118,7 @@ seeds:
   n: 3  # model-seed repeats for stochastic models (random_forest, DL); tuning runs on seed 0 only
 tuning:
   enabled: true
-  metric: inner_val_ap  # selection criterion, never a test metric
+  metric: inner_val_ap  # informational only: selection is always inner-val AP (never a test metric); not hashed
   grids:  # each candidate = nested config overrides deep-merged into a copy of the config
     lda: []  # shrinkage="auto" already self-tunes -> single default candidate
     svm: [{training: {svm_c: 0.3}}, {training: {svm_c: 1.0}}, {training: {svm_c: 3.0}}, {training: {svm_c: 10.0}}]

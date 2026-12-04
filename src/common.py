@@ -84,7 +84,7 @@ def load_config(path=DEFAULT_CONFIG):
     dl.setdefault("tune_threshold", True)
     dl.setdefault("num_workers", 0)
     dl.setdefault("mlp", {"hidden_dims": [256, 64]})
-    dl.setdefault("eegnet", {"f1": 8, "d": 2, "f2": 16, "kern_length": 64})
+    dl.setdefault("eegnet", {"f1": 8, "d": 2, "f2": 16, "kern_length": 125})
     dl.setdefault("shallow_convnet", {
         "n_filters_time": 40, "n_filters_spat": 40, "filter_time_length": 25,
         "pool_time_length": 75, "pool_time_stride": 15,

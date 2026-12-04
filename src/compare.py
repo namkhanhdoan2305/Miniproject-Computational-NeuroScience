@@ -86,12 +86,20 @@ def _usable(summary: pd.DataFrame) -> pd.DataFrame:
 
 
 def select_best(summary: pd.DataFrame, family: str) -> str:
-    """run_id of the family's usable run with the highest inner-validation AP (never a test metric)."""
+    """run_id of the family's usable run with the highest inner-validation AP (never a test metric).
+
+    Ranks by `inner_val_ap_select_mean` (seed-0 chosen candidate's inner-val AP), falling back to
+    `inner_val_ap_mean` when that column is missing or NaN (older runs).
+    """
     summary = _usable(summary)
-    sub = summary[summary["family"] == family].dropna(subset=["inner_val_ap_mean"])
+    score = summary["inner_val_ap_mean"]
+    if "inner_val_ap_select_mean" in summary:
+        score = summary["inner_val_ap_select_mean"].fillna(score)
+    sub = summary.assign(_score=score)
+    sub = sub[sub["family"] == family].dropna(subset=["_score"])
     if sub.empty:
-        raise ValueError(f"No finished {family} run with inner_val_ap_mean.")
-    return str(sub.loc[sub["inner_val_ap_mean"].idxmax(), "run_id"])
+        raise ValueError(f"No finished {family} run with an inner-val selection score.")
+    return str(sub.loc[sub["_score"].idxmax(), "run_id"])
 
 
 def holm(pvalues) -> list[float]:
@@ -192,7 +200,7 @@ def run(config: dict) -> None:
     families = set(summary["family"])
     if {"ML", "DL"} <= families:
         best_ml, best_dl = select_best(summary, "ML"), select_best(summary, "DL")
-        LOGGER.info("Best ML: %s; best DL: %s (by inner_val_ap_mean)", best_ml, best_dl)
+        LOGGER.info("Best ML: %s; best DL: %s (by inner_val_ap_select_mean)", best_ml, best_dl)
         wil = pd.DataFrame([paired_wilcoxon(root, best_ml, best_dl, m) for m in WILCOXON_METRICS])
         wil["p_holm"] = holm(wil["p_value"])
         wil = wil[WILCOXON_COLUMNS]

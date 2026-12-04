@@ -46,6 +46,20 @@ class TorchEstimatorTests(unittest.TestCase):
                                      "norm_mean", "norm_std", "best_epoch", "n_params"})
         np.testing.assert_allclose(est.score(x), again.score(x), rtol=1e-5)
 
+    def test_load_uses_checkpoint_architecture_not_current_config(self):
+        import copy
+        self.config["deep_learning"]["eegnet"]["kern_length"] = 64
+        x = build_input(self.ds, "epochs")
+        est = get_spec("eegnet").build(self.config, "cpu").fit(
+            x[self.tr], self.ds.y[self.tr], x[self.va], self.ds.y[self.va])
+        other = copy.deepcopy(self.config)
+        other["deep_learning"]["eegnet"]["kern_length"] = 125
+        with tempfile.TemporaryDirectory() as d:
+            est.save(Path(d) / "m.pt")
+            again = TorchEstimator.load(Path(d) / "m.pt", other, "cpu")
+        self.assertEqual(again.arch_kwargs["kern_length"], 64)
+        np.testing.assert_allclose(est.score(x), again.score(x), rtol=1e-5)
+
     def test_fit_without_validation_is_rejected(self):
         x = build_input(self.ds, "features")
         with self.assertRaises(ValueError):

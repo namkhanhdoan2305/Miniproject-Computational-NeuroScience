@@ -47,6 +47,18 @@ class CompareTests(unittest.TestCase):
         s.loc[s.run_id == "lda", "inner_val_ap_mean"] = 1.0
         self.assertEqual(select_best(s, "ML"), "lda")
 
+    def test_selection_score_preferred_with_fallback(self):
+        s = collect_runs(self.root, self.config)
+        s.loc[s.run_id == "lda", "inner_val_ap_mean"] = 0.1
+        s["inner_val_ap_select_mean"] = float("nan")
+        s.loc[s.run_id == "lda", "inner_val_ap_select_mean"] = 0.9
+        self.assertEqual(select_best(s, "ML"), "lda")
+        s2 = s.drop(columns="inner_val_ap_select_mean")  # older runs: falls back to inner_val_ap_mean
+        self.assertEqual(select_best(s2, "ML"), "lda")
+        extra = s[s.run_id == "lda"].assign(run_id="alt", inner_val_ap_mean=0.5, inner_val_ap_select_mean=0.2)
+        both = pd.concat([s, extra], ignore_index=True)
+        self.assertEqual(select_best(both, "ML"), "lda")  # select score 0.9 beats 0.2 (mean says alt)
+
     def test_stale_run_is_flagged_excluded_and_warned(self):
         done = self.root / "runs" / "mlp" / "done.json"
         original = done.read_text()

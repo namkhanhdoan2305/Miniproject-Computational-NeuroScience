@@ -116,9 +116,7 @@ def config_hash(config: dict, spec: RunSpec, ds: Dataset) -> str:
         "features": config.get("features"),
         "seed": config["seed"],
         "n_seeds": n_seeds(config, spec.model),
-        "tuning": {"enabled": bool((config.get("tuning") or {}).get("enabled", False)),
-                   "metric": (config.get("tuning") or {}).get("metric"),
-                   "grid": model_grid(config, spec.model)},  # only this model's own grid
+        "grid": model_grid(config, spec.model),  # resolved candidates: [{}] when tuning is off
     }
     if not get_spec(spec.model).stochastic:
         del payload["n_seeds"]  # deterministic runs keep their hash when seeds.n changes
@@ -294,7 +292,9 @@ def run_cv(config: dict, ds: Dataset, spec: RunSpec, device: str = "auto", overw
     per_fold = folds.groupby("fold", sort=True)[list(numeric)].mean()  # seeds averaged within each fold
     seed0 = folds[folds["seed"] == 0].set_index("fold")
     per_fold["n_candidates"] = seed0["n_candidates"]  # search happens on seed 0 only
-    for col in numeric:
+    per_fold["fit_seconds"] = folds.groupby("fold", sort=True)["fit_seconds"].sum()  # total cost per fold
+    per_fold["inner_val_ap_select"] = seed0["inner_val_ap"]  # the chosen candidate's own inner-val AP
+    for col in per_fold.columns:
         summary[f"{col}_mean"] = float(per_fold[col].mean())
         summary[f"{col}_std"] = float(per_fold[col].std(ddof=1))
     summary["n_seeds"] = n_rep

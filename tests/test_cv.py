@@ -88,6 +88,32 @@ class CVTests(unittest.TestCase):
         self.assertEqual(len(list((run / "models").glob("fold*.pt"))), 3)
         self.assertTrue((run / "history.csv").exists())
 
+    def test_dl_multi_seed_tuned_run_outputs(self):
+        self.config["seeds"]["n"] = 2
+        self.config["tuning"]["enabled"] = True
+        self.config["tuning"]["grids"]["eegnet"] = [{"deep_learning": {"max_epochs": 1}},
+                                                    {"deep_learning": {"max_epochs": 2}}]
+        self.config["deep_learning"].update(max_epochs=2, patience=2)
+        summary = run_cv(self.config, self.ds, RunSpec("eegnet"), device="cpu")
+        run = self.root / "runs" / "eegnet"
+        self.assertEqual(sorted(p.name for p in (run / "models").glob("*.pt")), ["fold1.pt", "fold2.pt", "fold3.pt"])
+        self.assertEqual(set(pd.read_csv(run / "history.csv").seed), {0, 1})
+        folds = pd.read_csv(run / "metrics_per_fold.csv")
+        self.assertEqual(len(folds), 6)
+        self.assertTrue((folds[folds.seed == 0].n_candidates == 2).all())
+        self.assertTrue((folds[folds.seed == 1].n_candidates == 1).all())
+        seed0 = folds[folds.seed == 0]
+        self.assertAlmostEqual(float(summary.inner_val_ap_select_mean[0]), seed0.inner_val_ap.mean())
+        self.assertAlmostEqual(float(summary.fit_seconds_mean[0]), folds.fit_seconds.sum() / 3)
+
+    def test_toggling_tuning_does_not_rerun_lda(self):
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        done = self.root / "runs/lda/done.json"
+        stamp = done.stat().st_mtime_ns
+        self.config["tuning"]["enabled"] = True
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        self.assertEqual(stamp, done.stat().st_mtime_ns)
+
     def _tuned_config(self, grid):
         self.config["tuning"]["enabled"] = True
         self.config["tuning"]["grids"]["logistic_regression"] = grid

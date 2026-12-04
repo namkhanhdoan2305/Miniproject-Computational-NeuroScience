@@ -72,4 +72,9 @@ def build(config, input_shape):
         "pool_time_stride": pool_stride,
         "dropout": float(dl_cfg["dropout"]),
     }
-    return ShallowConvNet(**kwargs), kwargs
+    return from_kwargs(kwargs), kwargs
+
+
+def from_kwargs(kwargs):
+    """Rebuild the network from saved architecture kwargs (used when loading a checkpoint)."""
+    return ShallowConvNet(**kwargs)
