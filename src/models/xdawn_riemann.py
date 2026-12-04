@@ -41,13 +41,22 @@ def _spd_exp(mat):
     return (eigvecs * np.exp(eigvals)) @ eigvecs.T
 
 
+def _spd_log_batch(mats):
+    sym = 0.5 * (mats + np.swapaxes(mats, -1, -2))
+    eigvals, eigvecs = np.linalg.eigh(sym)
+    eigvals = np.maximum(eigvals, 1e-10)
+    return np.matmul(eigvecs * np.log(eigvals)[..., None, :], np.swapaxes(eigvecs, -1, -2))
+
+
 def riemann_mean(covs, max_iter=15, tol=1e-6):
-    """Affine-invariant Riemannian geometric mean of SPD matrices."""
+    """Affine-invariant Riemannian geometric mean of SPD matrices (batched)."""
+    covs = np.asarray(covs, dtype=np.float64)
     mean = np.mean(covs, axis=0)
     for _ in range(max_iter):
         inv_sqrt = _spd_pow(mean, -0.5)
         sqrt = _spd_pow(mean, 0.5)
-        tangent = np.mean([_spd_log(inv_sqrt @ c @ inv_sqrt) for c in covs], axis=0)
+        whitened = inv_sqrt @ covs @ inv_sqrt
+        tangent = np.mean(_spd_log_batch(whitened), axis=0)
         mean = sqrt @ _spd_exp(tangent) @ sqrt
         if np.linalg.norm(tangent, ord="fro") < tol:
             break
@@ -55,16 +64,14 @@ def riemann_mean(covs, max_iter=15, tol=1e-6):
 
 
 def tangent_space(covs, ref_mean):
-    """Map SPD matrices to vectorized tangent space at ref_mean."""
+    """Map SPD matrices to vectorized tangent space at ref_mean (batched)."""
+    covs = np.asarray(covs, dtype=np.float64)
     inv_sqrt = _spd_pow(ref_mean, -0.5)
     dim = ref_mean.shape[0]
     triu_i, triu_j = np.triu_indices(dim)
     weights = np.where(triu_i == triu_j, 1.0, np.sqrt(2.0))
-    vectors = np.empty((len(covs), len(triu_i)), dtype=np.float64)
-    for idx, cov in enumerate(covs):
-        log_mat = _spd_log(inv_sqrt @ cov @ inv_sqrt)
-        vectors[idx] = log_mat[triu_i, triu_j] * weights
-    return vectors
+    log_mats = _spd_log_batch(inv_sqrt @ covs @ inv_sqrt)
+    return log_mats[:, triu_i, triu_j] * weights
 
 
 class XdawnRiemannClassifier(BaseEstimator, ClassifierMixin):
