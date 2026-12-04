@@ -40,6 +40,47 @@ def _make_mne_info(channels, sfreq):
     return info
 
 
+def cluster_test(x, y, groups, channels, sfreq, times, n_permutations=1000, seed=42):
+    """Spatio-temporal cluster permutation test of Target - Standard across subjects.
+
+    ``x`` is in volts (n_trials, n_channels, n_times). Per-subject mean differences (µV) are tested
+    with a one-sample, two-tailed cluster test using the MNE default cluster-forming threshold.
+    Returns one row per cluster sorted by ascending p-value.
+    """
+    columns = ["cluster", "p_value", "t_start_ms", "t_end_ms", "channels", "sum_t"]
+    channels = [str(c) for c in channels]
+    times = np.asarray(times, dtype=np.float64)
+    diffs = []
+    for sub in sorted(np.unique(groups).tolist()):
+        m = groups == sub
+        tgt = np.asarray(x[m & (y == 1)], dtype=np.float64).mean(axis=0) * 1e6
+        std = np.asarray(x[m & (y == 0)], dtype=np.float64).mean(axis=0) * 1e6
+        diffs.append((tgt - std).T)  # (T, C): MNE expects time before space
+    data = np.stack(diffs, axis=0)  # (S, T, C)
+
+    info = _make_mne_info(channels, sfreq)
+    adjacency, _ = mne.channels.find_ch_adjacency(info, "eeg")
+    t_obs, clusters, p_values, _ = mne.stats.spatio_temporal_cluster_1samp_test(
+        data, adjacency=adjacency, n_permutations=n_permutations, seed=seed,
+        out_type="mask", tail=0, verbose=False,
+    )
+    rows = []
+    for mask, p_val in zip(clusters, p_values):
+        t_idx, c_idx = np.where(mask)
+        rows.append({
+            "cluster": 0,
+            "p_value": float(p_val),
+            "t_start_ms": float(times[t_idx.min()] * 1000),
+            "t_end_ms": float(times[t_idx.max()] * 1000),
+            "channels": [channels[i] for i in sorted(set(c_idx.tolist()))],
+            "sum_t": float(t_obs[mask].sum()),
+        })
+    rows.sort(key=lambda r: r["p_value"])
+    for i, r in enumerate(rows, start=1):
+        r["cluster"] = i
+    return pd.DataFrame(rows, columns=columns)
+
+
 def run(config):
     root = artifact_dir(config)
     x, y, groups, channels, times, meta = load_epochs(root)
@@ -120,6 +161,34 @@ def run(config):
     fig.tight_layout()
     save_figure(fig, out_dir / "erp_channel_time_map.png")
 
+    # 3. Spatio-temporal cluster permutation test (Target - Standard)
+    n_perm = int(config.get("mapping", {}).get("cluster_permutations", 1000))
+    cl = cluster_test(x, y, groups, channels, meta["sfreq"], times, n_permutations=n_perm)
+    cl_csv = cl.copy()
+    cl_csv["channels"] = cl_csv["channels"].apply(";".join)
+    cl_csv.to_csv(out_dir / "cluster_test.csv", index=False)
+    sig = cl[cl["p_value"] < 0.05].reset_index(drop=True)
+    if sig.empty:
+        fig, ax = plt.subplots(figsize=(5, 3))
+        ax.axis("off")
+        ax.text(0.5, 0.5, "No significant cluster (p < 0.05)", ha="center", va="center", fontsize=11)
+    else:
+        fig, axes = plt.subplots(1, len(sig), figsize=(3.6 * len(sig), 3.8), squeeze=False)
+        for ax, (_, row) in zip(axes[0], sig.iterrows()):
+            mask = (times * 1000 >= row.t_start_ms) & (times * 1000 <= row.t_end_ms)
+            vals = diff_erp[:, mask].mean(axis=1)
+            vlim = float(np.abs(vals).max()) or 1.0
+            in_cl = np.isin(np.asarray(channels).astype(str), row.channels)
+            mne.viz.plot_topomap(
+                vals, info, axes=ax, show=False, vlim=(-vlim, vlim), cmap="RdBu_r", contours=0,
+                mask=in_cl, mask_params=dict(marker="o", markerfacecolor="w", markeredgecolor="k", markersize=6),
+            )
+            ax.set_title(f"Cluster {int(row.cluster)}: {row.t_start_ms:.0f}–{row.t_end_ms:.0f} ms\np={row.p_value:.3f}",
+                         fontsize=9)
+        fig.suptitle("Significant Target − Standard clusters (mean µV over cluster span)", fontsize=10)
+    fig.tight_layout()
+    save_figure(fig, out_dir / "cluster_test.png")
+
     pd.DataFrame(rows_summary).to_csv(out_dir / "group_topography_summary.csv", index=False)
     write_json(out_dir / "mapping_metadata.json", {
         "n_subjects": len(subjects),
@@ -127,7 +196,8 @@ def run(config):
         "windows": windows,
         "vlim_condition_uv": vlim_cond,
         "vlim_diff_uv": vlim_diff,
-        "files": ["group_topography.png", "erp_channel_time_map.png", "group_topography_summary.csv"],
+        "files": ["group_topography.png", "erp_channel_time_map.png", "group_topography_summary.csv",
+                  "cluster_test.csv", "cluster_test.png"],
     })
     LOGGER.info("Group brain activity mapping exported to %s (n=%d subjects)", out_dir, len(subjects))
     return out_dir
