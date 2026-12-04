@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from scipy.linalg import eigh
 
 from .common import artifact_dir, load_epochs
 from .features import load_features
@@ -72,6 +74,27 @@ def erp_bins(epochs: np.ndarray, times: np.ndarray, bin_ms: float = 50.0) -> np.
     return stacked.reshape(len(epochs), -1).astype(np.float32)
 
 
+def euclidean_align(epochs: np.ndarray, groups: np.ndarray) -> np.ndarray:
+    """Per-subject Euclidean Alignment: X <- R_s^{-1/2} X, R_s = mean_i(X_i X_i^T / T).
+
+    Labels are not used. Computed in float64 with a small ridge; returns float32.
+    """
+    x = np.asarray(epochs, dtype=np.float64)
+    groups = np.asarray(groups)
+    out = np.empty(x.shape, dtype=np.float32)
+    n_channels, n_times = x.shape[1], x.shape[2]
+    for subject in np.unique(groups):
+        idx = np.flatnonzero(groups == subject)
+        xs = x[idx]
+        r = np.einsum("nct,ndt->cd", xs, xs) / (len(idx) * n_times)
+        r = (r + r.T) / 2.0
+        r += 1e-10 * np.trace(r) / n_channels * np.eye(n_channels)
+        vals, vecs = eigh(r)
+        inv_sqrt = (vecs / np.sqrt(np.clip(vals, 1e-300, None))) @ vecs.T
+        out[idx] = np.einsum("cd,ndt->nct", inv_sqrt, xs).astype(np.float32)
+    return out
+
+
 def _dt(times: np.ndarray) -> float:
     return float(np.median(np.diff(times))) if len(times) > 1 else 0.0
 
@@ -90,8 +113,12 @@ def build_input(ds: Dataset, kind: str, align: str | None = None) -> np.ndarray:
     """Return the model input array for an input kind."""
     if kind not in INPUT_KINDS:
         raise ValueError(f"Unknown input kind {kind!r}; expected one of {INPUT_KINDS}.")
+    if align not in (None, "ea"):
+        raise ValueError(f"Unknown align {align!r}; expected None or 'ea'.")
     if align == "ea":
-        raise NotImplementedError("Euclidean alignment is implemented in a later task.")
+        if kind.startswith("features"):
+            raise ValueError("Euclidean alignment needs epochs; not valid for handcrafted features.")
+        ds = dataclasses.replace(ds, epochs=euclidean_align(ds.epochs, ds.groups))
     if kind == "features":
         return _select_features(ds, ("",))
     if kind == "features_p300":
