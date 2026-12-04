@@ -1,0 +1,80 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from src.common import load_config
+from src.compare import EXPERIMENT_TABLES, WILCOXON_COLUMNS, collect_runs, paired_wilcoxon, select_best
+from src.compare import run as compare_run
+from src.cv import RunSpec, run_cv
+from tests.synthetic import make_dataset
+
+
+class CompareTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._tmp.name)
+        cls.config = load_config()
+        cls.config["paths"]["artifacts"] = str(cls.root)
+        cls.config["training"]["cv_folds"] = 3
+        cls.config["deep_learning"]["max_epochs"] = 2
+        ds = make_dataset()
+        for spec in (RunSpec("lda"), RunSpec("mlp")):
+            run_cv(cls.config, ds, spec, device="cpu")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_collect_runs_only_finished_sorted_and_normalised(self):
+        (self.root / "runs" / "unfinished").mkdir()
+        self.addCleanup((self.root / "runs" / "unfinished").rmdir)
+        s = collect_runs(self.root)
+        self.assertEqual(list(s.run_id), ["lda", "mlp"])
+        self.assertTrue(all(a == "" for a in s["align"]))
+
+    def test_best_is_selected_by_inner_validation_not_test(self):
+        s = collect_runs(self.root)
+        s.loc[s.run_id == "lda", "f1_tuned_mean"] = 0.0
+        s.loc[s.run_id == "lda", "inner_val_ap_mean"] = 1.0
+        self.assertEqual(select_best(s, "ML"), "lda")
+
+    def test_wilcoxon_uses_paired_subjects(self):
+        r = paired_wilcoxon(self.root, "lda", "mlp", "f1_tuned")
+        self.assertEqual(r["n_subjects"], 6)
+        self.assertLessEqual(r["wins_a"] + r["wins_b"], 6)
+        self.assertEqual(set(r), {"run_a", "run_b", "metric", "mean_a", "mean_b", "mean_diff",
+                                  "wins_b", "wins_a", "n_subjects", "p_value"})
+
+    def test_run_writes_all_tables(self):
+        compare_run(self.config)
+        out = self.root / "comparison"
+        for name in ("summary.csv", "wilcoxon.csv", "E1.csv", "E2.csv", "E4a.csv", "f1_tuned_by_experiment.png"):
+            self.assertTrue((out / name).exists(), name)
+        self.assertFalse((out / "E4b.csv").exists())
+        self.assertEqual(list(pd.read_csv(out / "E1.csv").run_id), ["lda"])
+        self.assertEqual(list(pd.read_csv(out / "E4a.csv").run_id), ["mlp", "lda"])
+        w = pd.read_csv(out / "wilcoxon.csv")
+        self.assertEqual(list(w.metric), ["f1_tuned", "balanced_accuracy_tuned", "roc_auc", "average_precision"])
+
+    def test_single_family_gives_empty_wilcoxon(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {**self.config, "paths": {**self.config["paths"], "artifacts": tmp}}
+            run_cv(cfg, make_dataset(), RunSpec("lda"), device="cpu")
+            with self.assertLogs("src.compare", level="WARNING"):
+                compare_run(cfg)
+            w = pd.read_csv(Path(tmp) / "comparison" / "wilcoxon.csv")
+            self.assertEqual(len(w), 0)
+            self.assertEqual(list(w.columns), WILCOXON_COLUMNS)
+
+    def test_experiment_tables_reference_runs(self):
+        self.assertIn("lda", EXPERIMENT_TABLES["E2"])
+        self.assertIn("lda__erp_bins", EXPERIMENT_TABLES["E3"])
+        self.assertEqual(EXPERIMENT_TABLES["E4a"][0], "mlp")
+
+
+if __name__ == "__main__":
+    unittest.main()
