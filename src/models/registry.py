@@ -37,6 +37,25 @@ MODEL_SPECS: dict[str, ModelSpec] = {
 }
 
 
+def _dl_spec(key, accepts, default_input):
+    from ..dl.models import DL_MODEL_SPECS
+
+    def build(config, device="auto", _k=key):
+        from ..dl.estimator import TorchEstimator  # lazy: keeps PyTorch optional until a DL model is built
+        return TorchEstimator(_k, config, device)
+
+    return ModelSpec(key=key, name=DL_MODEL_SPECS[key][0], family="DL",
+                     default_input=default_input, accepts=accepts, build=build)
+
+
+MODEL_SPECS.update({
+    "mlp": _dl_spec("mlp", TABULAR_INPUTS, "features"),
+    "eegnet": _dl_spec("eegnet", ("epochs",), "epochs"),
+    "eegnet_attention": _dl_spec("eegnet_attention", ("epochs",), "epochs"),
+    "shallow_convnet": _dl_spec("shallow_convnet", ("epochs",), "epochs"),
+})
+
+
 def get_spec(key: str) -> ModelSpec:
     try:
         return MODEL_SPECS[key]
