@@ -22,12 +22,6 @@ def group_splits(x, y, groups, n_splits):
         raise RuntimeError("Each trial must be tested exactly once.")
     return splits
 
-def positive_scores(model, x):
-    if hasattr(model, "decision_function"):
-        return model.decision_function(x)
-    index = int(np.flatnonzero(model.classes_ == 1)[0])
-    return model.predict_proba(x)[:, index]
-
 def classification_metrics(y, predictions, scores):
     """Target=1 for precision/recall/F1; ranking metrics use continuous scores."""
     return {

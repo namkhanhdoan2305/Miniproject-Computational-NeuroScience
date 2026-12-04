@@ -94,4 +94,9 @@ def build(config, input_shape):
         "kern_length": int(cfg["kern_length"]),
         "dropout": float(dl_cfg["dropout"]),
     }
-    return EEGNetAttention(**kwargs), kwargs
+    return from_kwargs(kwargs), kwargs
+
+
+def from_kwargs(kwargs):
+    """Rebuild the network from saved architecture kwargs (used when loading a checkpoint)."""
+    return EEGNetAttention(**kwargs)

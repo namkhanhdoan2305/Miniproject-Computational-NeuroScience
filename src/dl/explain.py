@@ -1,4 +1,9 @@
-"""Quantitative Explainability (XAI) for trained Deep Learning waveform models (RQ3)."""
+"""Quantitative explainability (XAI) for trained epoch-based DL models (RQ3).
+
+Per outer fold the saved fold model is explained on its own outer-test trials with Integrated
+Gradients (Target trials), 50 ms sliding temporal occlusion and a top-k vs random masking
+faithfulness test; fold results are averaged and compared to the |Target - Standard| ERP map.
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,34 +11,39 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import mne
 import numpy as np
 import pandas as pd
-from scipy.stats import pearsonr, spearmanr
 
-from ..common import LOGGER, artifact_dir, load_epochs, read_json, write_json
+from ..common import LOGGER, artifact_dir, read_json, write_json
 from ..evaluation import classification_metrics
 from ..mapping import compute_group_erps
-from ..thresholding import slice_feature_window
+from ..xai_metrics import amplitude_unit
 from ..visualize import save_figure
-from .models import DL_MODEL_SPECS, load_dl_model_module
-from .training import _predict_probs, _require_torch, resolve_device
+from ..xai_metrics import alignment_metrics, json_safe, top_channels
+from .estimator import TorchEstimator, _predict_probs, _require_torch, resolve_device
 
 
-def _input_x_gradient(model, x_array: np.ndarray, batch_size: int, device) -> np.ndarray:
-    """Compute |Input * d(logit)/d(Input)| attribution map of shape (N, C, T)."""
+def integrated_gradients(model, x: np.ndarray, steps: int = 32, batch_size: int = 64, device="cpu") -> np.ndarray:
+    """Integrated Gradients of the Target logit w.r.t. the (already normalised) input, zero baseline.
+
+    Uses the midpoint Riemann rule over `steps` interpolation points; returns signed attributions
+    with the same shape as x.
+    """
     torch, _, _, _, _ = _require_torch()
+    model = model.to(device)
     model.eval()
-    attrs = []
-    for start in range(0, len(x_array), batch_size):
-        xb = torch.from_numpy(x_array[start : start + batch_size]).to(device)
-        xb.requires_grad_(True)
-        logits = model(xb)
-        logits.sum().backward()
-        grad = xb.grad.detach()
-        attr = (xb.detach() * grad).abs().cpu().numpy()
-        attrs.append(attr)
-    return np.concatenate(attrs, axis=0)
+    x = np.asarray(x, dtype=np.float32)
+    alphas = (np.arange(steps, dtype=np.float64) + 0.5) / steps
+    out = np.empty_like(x)
+    for start in range(0, len(x), batch_size):
+        xb = torch.from_numpy(x[start : start + batch_size]).to(device)
+        grad_sum = torch.zeros_like(xb)
+        for alpha in alphas:
+            xi = (float(alpha) * xb).requires_grad_(True)
+            (grad,) = torch.autograd.grad(model(xi).sum(), xi)
+            grad_sum += grad
+        out[start : start + batch_size] = (xb * grad_sum / steps).detach().cpu().numpy()
+    return out
 
 
 def _temporal_occlusion(model, x_array: np.ndarray, y_true: np.ndarray, times_ms: np.ndarray,
@@ -111,111 +121,55 @@ def _faithfulness_test(model, x_array: np.ndarray, y_true: np.ndarray, attr_map:
     return rows
 
 
-def explain_dl_model(config, key: str = "eegnet", device: str | None = None):
-    if key not in DL_MODEL_SPECS:
-        raise KeyError(f"Unknown DL model '{key}'.")
-    model_name, input_type, _ = DL_MODEL_SPECS[key]
-    if input_type != "epochs":
-        raise ValueError(f"Spatiotemporal XAI requires an epoch-based DL model; '{key}' uses '{input_type}'.")
 
-    torch, _, _, _, _ = _require_torch()
-    torch_device, _ = resolve_device(device or config["deep_learning"].get("device", "auto"))
-    root = artifact_dir(config)
-    model_dir = root / "dl" / key
-    if not (model_dir / "metadata.json").exists():
-        raise FileNotFoundError(f"Trained DL run not found at {model_dir}. Train {key} first.")
 
-    x_raw, y, groups, channels, times, meta = load_epochs(root)
-    x_win, win_times = slice_feature_window(x_raw, times, meta["sfreq"], config["features"]["window"])
-    x_win = (x_win * 1e6).astype(np.float32)
-    times_ms = win_times * 1000.0
-    splits_manifest = read_json(model_dir / "cv_splits.json")
-    module = load_dl_model_module(key)
+def explain_dl_folds(folds, times_s: np.ndarray, channels, reference: np.ndarray, out_dir: Path,
+                     model_name: str, p300=(0.3, 0.6), seed: int = 42, batch_size: int = 128,
+                     device="cpu", ig_steps: int = 32, unit: str = "µV") -> dict:
+    """Explain fold models on their outer-test trials and write maps, curves and figures to out_dir.
 
-    # Grand-average |Target - Standard| ERP on the exact same [0, 1]s window for quantitative alignment
-    _, _, diff_full, _ = compute_group_erps(x_raw, y, groups)
-    eps = 1e-9 / float(meta["sfreq"])
-    win_mask = (times >= config["features"]["window"][0] - eps) & (times <= config["features"]["window"][1] + eps)
-    erp_abs_diff = np.abs(diff_full[:, win_mask])  # (C, T_win)
-
-    out_dir = model_dir / "xai"
+    `folds` yields (fold, model, x_test_normalised, y_test). Returns a summary with keys
+    integrated_gradients, occlusion, faithfulness, top_channels and alignment (of the IG map).
+    """
+    out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    batch_size = int(config["deep_learning"]["batch_size"]) * 2
-
+    times_ms = np.asarray(times_s, dtype=np.float64) * 1000.0
     fold_attrs, fold_occ_auc, fold_occ_prob, fold_faith = [], [], [], []
-    fold_attn_profiles = []
-    spatial_weights_list = []
     occ_centers = None
-
-    for fold_info in splits_manifest:
-        fold = int(fold_info["fold"])
-        ckpt_path = model_dir / "models" / f"{key}_fold{fold}.pt"
-        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-        model, _ = module.build(config, x_win.shape[1:])
-        model.load_state_dict(ckpt["state_dict"])
-        model = model.to(torch_device)
+    for fold, model, x_test, y_test in folds:
         model.eval()
-
-        test_mask = np.isin(groups, fold_info["test_subjects"])
-        mean = np.asarray(ckpt["norm_mean"], dtype=np.float32)
-        std = np.asarray(ckpt["norm_std"], dtype=np.float32)
-        x_test = ((x_win[test_mask] - mean) / std).astype(np.float32)
-        y_test = y[test_mask].astype(int)
-
-        # 1. Input x Gradient on held-out Target trials
-        tgt_x = x_test[y_test == 1]
-        attr_trials = _input_x_gradient(model, tgt_x, batch_size, torch_device)
-        attr_fold = attr_trials.mean(axis=0)  # (C, T)
+        y_test = np.asarray(y_test).astype(int)
+        # 1. Integrated Gradients on held-out Target trials -> mean |IG| map (C, T)
+        tgt_x = x_test[y_test == 1] if (y_test == 1).any() else x_test
+        attr_fold = np.abs(integrated_gradients(model, tgt_x, steps=ig_steps, batch_size=batch_size,
+                                                device=device)).mean(axis=0)
         fold_attrs.append(attr_fold)
-
         # 2. Temporal occlusion on all held-out trials in this fold
         centers, d_auc, d_prob, _ = _temporal_occlusion(
             model, x_test, y_test, times_ms, window_ms=50.0, step_ms=25.0,
-            batch_size=batch_size, device=torch_device,
+            batch_size=batch_size, device=device,
         )
         occ_centers = centers
         fold_occ_auc.append(d_auc)
         fold_occ_prob.append(d_prob)
-
         # 3. Faithfulness test on held-out fold
         fold_faith.extend(_faithfulness_test(
             model, x_test, y_test, attr_fold, fractions=(0.1, 0.2),
-            batch_size=batch_size, device=torch_device, seed=int(config["seed"]) + fold,
+            batch_size=batch_size, device=device, seed=int(seed) + int(fold),
         ))
-
-        # 4. Spatial filters (if EEGNet / EEGNet_Attention)
-        if hasattr(model, "get_spatial_weights"):
-            spatial_weights_list.append(model.get_spatial_weights())
-
-        # 5. Temporal attention weights (if EEGNet_Attention)
-        if hasattr(model, "last_attention_weights"):
-            with torch.no_grad():
-                _ = model(torch.from_numpy(tgt_x[: min(len(tgt_x), 256)]).to(torch_device))
-                if model.last_attention_weights is not None:
-                    fold_attn_profiles.append(model.last_attention_weights.cpu().numpy().mean(axis=0))
+    if not fold_attrs:
+        raise ValueError("No folds to explain.")
 
     mean_attr = np.mean(fold_attrs, axis=0)  # (C, T)
     mean_occ_auc = np.mean(fold_occ_auc, axis=0)
     std_occ_auc = np.std(fold_occ_auc, axis=0, ddof=1) if len(fold_occ_auc) > 1 else np.zeros_like(mean_occ_auc)
     mean_occ_prob = np.mean(fold_occ_prob, axis=0)
+    reference = np.abs(reference)
+    alignment = alignment_metrics(mean_attr, reference, times_s, p300)
+    channels_top = top_channels(mean_attr, channels)
 
-    # Quantitative Neurophysiological Alignment (RQ3)
-    a_flat = mean_attr.ravel()
-    e_flat = erp_abs_diff.ravel()
-    sp_r, sp_p = spearmanr(a_flat, e_flat)
-    pe_r, pe_p = pearsonr(a_flat, e_flat)
-    cosine_sim = float(np.dot(a_flat, e_flat) / (np.linalg.norm(a_flat) * np.linalg.norm(e_flat) + 1e-12))
-
-    # P300 window concentration ratio (300-600 ms vs full 0-1000 ms)
-    p300_lo, p300_hi = [v * 1000.0 for v in config["features"]["p300_window"]]
-    p300_mask = (times_ms >= p300_lo) & (times_ms <= p300_hi)
-    p300_attr_share = float(mean_attr[:, p300_mask].sum() / (mean_attr.sum() + 1e-12))
-    p300_time_share = float(p300_mask.mean())
-
-    faith_df = pd.DataFrame(fold_faith)
-    faith_summary = faith_df.groupby("masked_fraction", as_index=False).mean()
+    faith_summary = pd.DataFrame(fold_faith).groupby("masked_fraction", as_index=False).mean()
     faith_summary.to_csv(out_dir / "xai_faithfulness.csv", index=False)
-
     np.save(out_dir / "attribution_map.npy", mean_attr.astype(np.float32))
     pd.DataFrame({
         "time_center_ms": occ_centers,
@@ -224,105 +178,109 @@ def explain_dl_model(config, key: str = "eegnet", device: str | None = None):
         "delta_target_prob_mean": mean_occ_prob,
     }).to_csv(out_dir / "temporal_occlusion.csv", index=False)
 
-    # Plot 1: Spatiotemporal Attribution Map vs |Target - Standard| ERP
+    p300_lo, p300_hi = p300[0] * 1000.0, p300[1] * 1000.0
+    # Figure 1: IG attribution map vs |Target - Standard| ERP
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), sharey=True)
-    im0 = axes[0].imshow(
-        mean_attr, aspect="auto", origin="lower", cmap="inferno",
-        extent=[times_ms[0], times_ms[-1], -0.5, len(channels) - 0.5],
-    )
+    extent = [times_ms[0], times_ms[-1], -0.5, len(channels) - 0.5]
+    im0 = axes[0].imshow(mean_attr, aspect="auto", origin="lower", cmap="inferno", extent=extent)
     axes[0].axvspan(p300_lo, p300_hi, color="cyan", alpha=0.12)
     axes[0].set_yticks(np.arange(len(channels)))
     axes[0].set_yticklabels(channels, fontsize=8)
-    axes[0].set(xlabel="Time (ms)", ylabel="EEG Channel", title=f"{model_name} | Input×Gradient Attribution")
+    axes[0].set(xlabel="Time (ms)", ylabel="EEG Channel", title=f"{model_name} | Integrated Gradients |attr|")
     fig.colorbar(im0, ax=axes[0], pad=0.02)
-
-    im1 = axes[1].imshow(
-        erp_abs_diff, aspect="auto", origin="lower", cmap="viridis",
-        extent=[times_ms[0], times_ms[-1], -0.5, len(channels) - 0.5],
-    )
+    im1 = axes[1].imshow(reference, aspect="auto", origin="lower", cmap="viridis", extent=extent)
     axes[1].axvspan(p300_lo, p300_hi, color="white", alpha=0.14)
-    axes[1].set(xlabel="Time (ms)", title=f"Grand-Average |Target − Standard| ERP (µV)\nSpearman r={sp_r:.3f}, Cosine={cosine_sim:.3f}")
-    fig.colorbar(im1, ax=axes[1], pad=0.02)
+    axes[1].set(xlabel="Time (ms)", title=f"Grand-Average |Target − Standard| ERP ({unit})\n"
+                f"Spearman r={alignment['spearman_r']:.3f}, Cosine={alignment['cosine']:.3f}")
+    fig.colorbar(im1, ax=axes[1], pad=0.02).set_label(unit)
     fig.suptitle(f"Neurophysiological Alignment: {model_name} (RQ3)", fontsize=12)
     fig.tight_layout(rect=[0, 0, 1, 0.95])
     save_figure(fig, out_dir / "xai_attribution_map.png")
 
-    # Plot 2: Temporal Occlusion Profile + Attribution Temporal Profile
+    # Figure 2: temporal occlusion curve + temporal profiles of attribution and ERP
     fig, axes = plt.subplots(2, 1, figsize=(10, 6.2), sharex=True)
     axes[0].plot(occ_centers, mean_occ_auc, color="#D55E00", linewidth=2, label="Δ ROC-AUC when occluded")
-    axes[0].fill_between(occ_centers, mean_occ_auc - std_occ_auc, mean_occ_auc + std_occ_auc, color="#D55E00", alpha=0.2)
-    axes[0].axvspan(p300_lo, p300_hi, color="gray", alpha=0.15, label="P300 window (300–600 ms)")
+    axes[0].fill_between(occ_centers, mean_occ_auc - std_occ_auc, mean_occ_auc + std_occ_auc,
+                         color="#D55E00", alpha=0.2)
+    axes[0].axvspan(p300_lo, p300_hi, color="gray", alpha=0.15, label="P300 window")
     axes[0].set(ylabel="ROC-AUC drop", title=f"{model_name} | 50 ms Sliding Temporal Occlusion (Outer Test Folds)")
     axes[0].legend(fontsize=8)
-
     attr_time = mean_attr.mean(axis=0)
-    erp_time = erp_abs_diff.mean(axis=0)
-    axes[1].plot(times_ms, attr_time / (attr_time.max() + 1e-12), color="#0072B2", linewidth=2, label="Normalized DL attribution")
-    axes[1].plot(times_ms, erp_time / (erp_time.max() + 1e-12), color="#009E73", linestyle="--", linewidth=1.8, label="Normalized |Target − Standard| ERP")
-    if fold_attn_profiles:
-        attn_mean = np.mean(fold_attn_profiles, axis=0)
-        attn_t = np.linspace(times_ms[0], times_ms[-1], len(attn_mean))
-        axes[1].plot(attn_t, attn_mean / (attn_mean.max() + 1e-12), color="#CC79A7", linewidth=1.8, label="Normalized Temporal Attention")
+    erp_time = reference.mean(axis=0)
+    axes[1].plot(times_ms, attr_time / (attr_time.max() + 1e-12), color="#0072B2", linewidth=2,
+                 label="Normalized IG attribution")
+    axes[1].plot(times_ms, erp_time / (erp_time.max() + 1e-12), color="#009E73", linestyle="--", linewidth=1.8,
+                 label="Normalized |Target − Standard| ERP")
     axes[1].axvspan(p300_lo, p300_hi, color="gray", alpha=0.15)
     axes[1].set(xlabel="Time relative to stimulus (ms)", ylabel="Normalized importance",
                 title="Temporal Alignment with Grand-Average Evoked Response")
     axes[1].legend(fontsize=8)
     fig.tight_layout()
-    save_figure(fig, out_dir / "xai_temporal_profile.png")
+    save_figure(fig, out_dir / "xai_occlusion.png")
 
-    # Plot 3: Faithfulness Bar Chart
+    # Figure 3: faithfulness bars
     fig, ax = plt.subplots(figsize=(7.5, 4.2))
     pos = np.arange(len(faith_summary))
     width = 0.34
     ax.bar(pos - width / 2, faith_summary["auc_drop_top"], width, label="Mask Top-Attributed Cells", color="#D55E00")
-    ax.bar(pos + width / 2, faith_summary["auc_drop_random"], width, label="Mask Random Cells (Control)", color="#999999")
-    ax.set(xticks=pos, xticklabels=[f"Top {int(f*100)}%" for f in faith_summary["masked_fraction"]],
-           ylabel="ROC-AUC Drop (higher = more faithful)",
-           title=f"{model_name} | Quantitative Faithfulness Test")
+    ax.bar(pos + width / 2, faith_summary["auc_drop_random"], width, label="Mask Random Cells (Control)",
+           color="#999999")
+    ax.set(xticks=pos, xticklabels=[f"Top {int(f * 100)}%" for f in faith_summary["masked_fraction"]],
+           ylabel="ROC-AUC Drop (higher = more faithful)", title=f"{model_name} | Quantitative Faithfulness Test")
     ax.legend()
     fig.tight_layout()
     save_figure(fig, out_dir / "xai_faithfulness.png")
 
-    # Plot 4: Top Spatial Filters Topomaps (for EEGNet / EEGNet_Attention)
-    if spatial_weights_list:
-        w_fold1 = spatial_weights_list[0]  # (F1*D, C)
-        n_show = min(8, len(w_fold1))
-        info = mne.create_info(ch_names=list(channels), sfreq=float(meta["sfreq"]), ch_types="eeg")
-        info.set_montage(mne.channels.make_standard_montage("standard_1005"), match_case=False, on_missing="warn")
-        fig, axes = plt.subplots(2, 4, figsize=(11, 5.2))
-        for idx, ax in enumerate(axes.ravel()):
-            if idx < n_show:
-                w = w_fold1[idx]
-                vlim = float(np.abs(w).max()) or 1.0
-                mne.viz.plot_topomap(w, info, axes=ax, show=False, vlim=(-vlim, vlim), cmap="RdBu_r", contours=3)
-                ax.set_title(f"Spatial Filter #{idx + 1}", fontsize=9)
-            else:
-                ax.axis("off")
-        fig.suptitle(f"{model_name} | Learned Depthwise Spatial Filters (Fold 1)", fontsize=12)
-        fig.tight_layout(rect=[0, 0, 1, 0.94])
-        save_figure(fig, out_dir / "xai_spatial_filters.png")
-
-    top_channels_idx = np.argsort(mean_attr.mean(axis=1))[::-1][:8]
+    peak_t = int(np.argmax(mean_attr.sum(axis=0)))
     summary = {
-        "model": model_name,
-        "key": key,
-        "neurophysiological_alignment": {
-            "spearman_r": float(sp_r), "spearman_p": float(sp_p),
-            "pearson_r": float(pe_r), "pearson_p": float(pe_p),
-            "cosine_similarity": cosine_sim,
-            "p300_window_attribution_share": p300_attr_share,
-            "p300_window_time_share": p300_time_share,
-            "p300_enrichment_ratio": float(p300_attr_share / max(p300_time_share, 1e-6)),
+        "integrated_gradients": {
+            "steps": int(ig_steps),
+            "baseline": "zero (normalised input)",
+            "top_channels": channels_top,
+            "peak_time_ms": float(times_ms[peak_t]),
+            "alignment": alignment,
         },
-        "top_attributed_channels": [str(channels[i]) for i in top_channels_idx],
-        "peak_occlusion_time_ms": float(occ_centers[int(np.argmax(mean_occ_auc))]),
-        "peak_occlusion_auc_drop": float(np.max(mean_occ_auc)),
+        "occlusion": {
+            "window_ms": 50.0,
+            "step_ms": 25.0,
+            "time_center_ms": [float(v) for v in occ_centers],
+            "delta_roc_auc_mean": [float(v) for v in mean_occ_auc],
+            "peak_time_ms": float(occ_centers[int(np.argmax(mean_occ_auc))]),
+            "peak_auc_drop": float(np.max(mean_occ_auc)),
+        },
         "faithfulness": faith_summary.to_dict(orient="records"),
+        "top_channels": channels_top,
+        "alignment": alignment,
     }
-    write_json(out_dir / "xai_summary.json", summary)
-    LOGGER.info(
-        "XAI complete for %s | Spearman r=%.3f | Cosine=%.3f | P300 enrichment=%.2fx | Peak occlusion=%.0f ms",
-        model_name, sp_r, cosine_sim, summary["neurophysiological_alignment"]["p300_enrichment_ratio"],
-        summary["peak_occlusion_time_ms"],
-    )
+    LOGGER.info("XAI %s | Spearman r=%.3f | Cosine=%.3f | P300 enrichment=%.2fx | Peak occlusion=%.0f ms",
+                model_name, alignment["spearman_r"], alignment["cosine"], alignment["p300_enrichment"],
+                summary["occlusion"]["peak_time_ms"])
     return summary
+
+
+def explain_dl_run(config: dict, run_dir: Path, run_info: dict, ds, splits, device="auto") -> dict:
+    """Explain a finished epoch-based DL run from its saved fold models (models/fold{k}.pt)."""
+    from ..data import build_input
+
+    run_dir = Path(run_dir)
+    x = build_input(ds, "epochs", run_info.get("align"))
+    y = np.asarray(ds.y).astype(int)
+    groups = np.asarray(ds.groups)
+    # Grand-average |Target - Standard| ERP of the same (optionally aligned) input; x is in µV.
+    _, _, diff, _ = compute_group_erps(x.astype(np.float64) * 1e-6, y, groups)
+    batch_size = int(config["deep_learning"]["batch_size"]) * 2
+    torch_device, _ = resolve_device(device)
+
+    def folds():
+        for k, (_, test) in enumerate(splits, start=1):
+            path = run_dir / "models" / f"fold{k}.pt"
+            if not path.exists():
+                raise FileNotFoundError(f"Missing fold model {path}.")
+            est = TorchEstimator.load(path, config, device)
+            yield k, est.model_, est._normalize(x[test]), y[test]
+
+    return explain_dl_folds(
+        folds(), ds.times, ds.channels, diff, run_dir / "xai", run_info.get("model_name", run_info["model"]),
+        p300=tuple(config["features"]["p300_window"]), seed=int(config["seed"]), batch_size=batch_size,
+        device=torch_device, unit=amplitude_unit(run_info.get("align")),
+    )

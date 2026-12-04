@@ -1,6 +1,6 @@
 # Single-Trial EEG Oddball Classification: From Machine Learning Baselines to Explainable Deep Learning
 
-[![Open Unified Notebook in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/namkhanhdoan2305/Miniproject-Computational-NeuroScience/blob/main/notebooks/unified_ml_dl_workflow.ipynb)
+[![Open Notebook in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/namkhanhdoan2305/Miniproject-Computational-NeuroScience/blob/main/notebooks/main.ipynb)
 
 A reproducible Computational Neuroscience & EEG decoding framework comparing **feature-based Machine Learning (ML)**, **EEG-specific spatial filtering (xDAWN + Riemannian Geometry)**, and **end-to-end Deep Learning (DL)** with **quantitative explainability (XAI)** under a strictly fair, leakage-free cross-subject evaluation protocol.
 
@@ -73,131 +73,104 @@ Each participant's recording is downloaded and processed sequentially (raw files
 ## 4. Fair Evaluation Protocol & Baseline Definition
 
 To guarantee an **unbiased comparison between ML and DL**, every model adheres to the same strict evaluation rules:
-- **Identical Outer Splits:** 5-fold subject-wise **`GroupKFold`** (`cv_splits.json`) — all trials of a participant stay strictly in either train or test (~33–34 train subjects, ~8–9 test subjects per fold).
+- **Identical Outer Splits:** 5-fold subject-wise **`GroupKFold`** (`artifacts/cv_splits.json`, created once and reloaded by every run) — all trials of a participant stay strictly in either train or test (~33–34 train subjects, ~8–9 test subjects per fold).
 - **Identical Input Window:** Waveform models (`xDAWN+Riemann`, `EEGNet`, `EEGNet+Attention`, `ShallowConvNet`) are sliced to the **exact same `[0.0, 1.0] s` (251-sample) window** used by handcrafted ML features (no extra prestimulus access).
 - **Zero Outer-Test Leakage:** Normalization (`StandardScaler` or per-channel mean/std), spatial filters (`xDAWN`), **early stopping**, LR scheduling, and optional **F1 threshold tuning** are fitted **strictly inside the outer training fold** (using a subject-disjoint inner validation split of 20% training subjects).
 - **Imbalance Handling:** Balanced class weights / equal priors for ML; `pos_weight = N_neg / N_pos` Weighted BCE (or Focal Loss) for DL. Test-set class proportions are never resampled.
 - **Baselines & Metrics:**
   - **Trivial Majority-Class Baseline:** Always predicting Standard yields **~85.96% Accuracy**, **0.5000 Balanced Accuracy**, **0.0000 Target F1 / Recall**, **0.5000 ROC-AUC**, and **~0.1404 Average Precision (AP)**.
   - **Primary Comparison Metric:** **Target F1** (class `1`), reported alongside **Balanced Accuracy**, **Precision**, **Recall**, **ROC-AUC**, and **Average Precision (AP)** as `mean ± sample SD (ddof=1)` across 5 outer folds.
-  - **Statistical Significance:** Paired **Wilcoxon signed-rank test** across all 42 participants (`metrics_per_subject.csv`) comparing Best ML vs Best DL (`src/compare_all.py`).
+  - **Statistical Significance:** Paired **Wilcoxon signed-rank test** across all 42 participants (`metrics_per_subject.csv`) comparing the best ML vs the best DL run, where "best" is chosen by mean inner-validation AP, never on the outer test set (`src/compare.py`).
 
 ---
 
-## 5. Branch 1 — Machine Learning Algorithms (`artifacts/ml/`)
+## 5. Unified Experiment Roadmap (E0–E6)
 
-### Model Suite
-1. **Shrinkage LDA** (`src/train_lda.py`): Linear discriminant with `lsqr` solver, automatic Ledoit–Wolf covariance shrinkage, and equal class priors `[0.5, 0.5]`. Serves as the classical ERP linear baseline.
-2. **RBF SVM** (`src/train_svm.py`): Nonlinear kernel margin classifier ($C=1.0$, `gamma=scale`, balanced class weights; optional NVIDIA cuML GPU acceleration).
-3. **Random Forest** (`src/train_random_forest.py`): 300 trees, `min_samples_leaf=2`, balanced class weights. Captures nonlinear feature interactions and provides MDI feature importance.
-4. **L2 Logistic Regression** (`src/train_logistic_regression.py`): Regularized linear discriminative classifier ($C=1.0$, L-BFGS, balanced class weights).
-5. **xDAWN + Riemannian Tangent Space** (`src/train_xdawn_riemann.py`) — *EEG-Specific Bridge Upgrade*: Learns xDAWN spatial filters maximizing ERP SNR on `[0.0, 1.0] s` waveforms, forms ERP-augmented SPD covariance matrices, projects onto the Riemannian tangent space at the Fréchet mean, and classifies via balanced L2 Logistic Regression. Bridges handcrafted ML and end-to-end DL.
+Every model, ML or DL, goes through **one** cross-validation engine (`src/cv.py`): same subject-wise outer splits, same inner-validation threshold selection, same metrics, same output format. Each run stores default-threshold columns (the E0 view) and `_tuned` columns (the E1 view) from a single execution.
 
-### Machine Learning Results (5-Fold Subject-Wise CV, 42 Subjects)
+Per outer fold the training subjects are split into inner-train (80% of subjects) and inner-val (20%, seed = `config.seed + fold`). The model is fitted on inner-train, inner-val selects the F1 threshold (and early stopping for DL), and **that same model** scores the outer test fold. There is no refit on 100% of the training subjects.
 
-> *Note: Fill in or update the table below after running `python -m src.compare_ml` and `python -m src.train_xdawn_riemann --resume`.*
+| Step | Question | Runs (`run_id`) |
+| :--- | :--- | :--- |
+| **E0 + E1** | Default vs inner-val-tuned threshold for the four feature-based ML models | `lda`, `svm`, `random_forest`, `logistic_regression` |
+| **E2** | Which input representation works best for LDA/SVM? | `lda__features_p300`, `lda__features_p300_power`, `lda__erp_bins`, `svm__features_p300`, `svm__features_p300_power`, `svm__erp_bins` (`lda`, `svm` from E1) |
+| **E3** | Does Euclidean Alignment or xDAWN + Riemannian help across subjects? | `lda__erp_bins__ea`, `xdawn_riemann`, `xdawn_riemann__ea` (`lda__erp_bins` from E2) |
+| **E4a** | Neural classifier on the 785 handcrafted features | `mlp` |
+| **E4b** | End-to-end DL on `[0, 1] s` epochs, with and without EA | `eegnet`, `eegnet__ea`, `shallow_convnet`, `shallow_convnet__ea`, `eegnet_attention`, `eegnet_attention__ea` |
+| **E5** | Best ML vs best DL (selected by `inner_val_ap_select_mean`), paired Wilcoxon over 42 subjects | no new runs; `src.compare` |
+| **E6** | XAI of the best DL run (Integrated Gradients, occlusion, faithfulness) and of `lda__erp_bins` (Haufe patterns), compared with the \|Target − Standard\| ERP map; spatio-temporal cluster permutation test | `src.explain`, `src.mapping` |
 
-| Model | Input | Accuracy (%) | Balanced Acc. (%) | Precision (%) | Recall (%) | Target F1 (%) | ROC-AUC | Avg. Precision (AP) | Fit Time / Fold (s) |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| *Majority Baseline* | — | *85.96* | *50.00* | *0.00* | *0.00* | *0.00* | *0.5000* | *0.1404* | — |
-| **Shrinkage LDA** | 785 features | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| **RBF SVM** | 785 features | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| **Random Forest** | 785 features | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| **L2 Logistic Regression** | 785 features | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| **xDAWN + Riemannian** | `[0, 1]s` epochs | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+That is 20 runs in total over nine models: `lda`, `svm`, `random_forest`, `logistic_regression`, `xdawn_riemann`, `mlp`, `eegnet`, `eegnet_attention`, `shallow_convnet`. A `run_id` is `model[__input][__ea]`; the `__input` part appears only when the input differs from the model default. Inputs: `features` (785), `features_p300` (155), `features_p300_power` (275), `erp_bins` (20 × 50 ms bins × 30 channels = 600), `epochs` (30 × 251).
 
-**Key Observations (ML):**
-- *To be completed after full run (e.g., precision–recall trade-off between RBF SVM and Shrinkage LDA, default-threshold recall behavior of Random Forest, and performance gain from xDAWN spatial filtering).*
+### Results (5-Fold Subject-Wise CV, 42 Subjects)
 
----
+> *Fill in after running `python -m src.run --all` and `python -m src.compare`; values come from `artifacts/comparison/E*.csv`.*
 
-## 6. Branch 2 — Deep Learning Algorithms, Upgrades & Explainability (`artifacts/dl/`)
+| Step | Run | Input | F1 (default) | F1 (tuned) | Bal. Acc. (tuned) | ROC-AUC | AP | Inner-val AP |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| *Majority baseline* | — | — | *0.000* | *0.000* | *0.500* | *0.500* | *0.140* | — |
+| E0/E1 | `lda`, `svm`, `random_forest`, `logistic_regression` | `features` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| E2 | `lda__erp_bins`, `svm__features_p300`, ... | reduced inputs | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| E3 | `lda__erp_bins__ea`, `xdawn_riemann`, `xdawn_riemann__ea` | epochs / bins | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| E4a | `mlp` | `features` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| E4b | `eegnet`, `eegnet_attention`, `shallow_convnet` (+ `__ea`) | `epochs` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 
-### Structured Progression from ML to DL
-All DL models are trained with PyTorch (`src/dl/training.py`) using AdamW, `ReduceLROnPlateau`, Weighted BCE loss, inner-subject early stopping (monitoring inner-val AP), and both default (`0.5`) and inner-val F1-tuned thresholds:
-
-1. **MLP** (`src/train_mlp.py`): Simple neural network (`785 -> 256 -> 64 -> 1` with BatchNorm, ELU, Dropout) on the **exact 785 handcrafted features**. Isolates the effect of a neural classifier from end-to-end representation learning.
-2. **EEGNet** (`src/train_eegnet.py`): Compact spatio-temporal CNN (Lawhern et al., 2018) operating directly on `(30, 251)` EEG epochs: Temporal Conv $\rightarrow$ Depthwise Spatial Conv $\rightarrow$ Separable Conv. Very low parameter count to mitigate cross-subject overfitting.
-3. **EEGNet + Temporal Attention** (`src/train_eegnet_attention.py`) — *Architectural Upgrade*: Extends EEGNet with a learned **Temporal Attention pooling head** over downsampled time steps to adapt dynamically to **cross-subject P300 latency shifts**, while directly exposing temporal attention weights for interpretability.
-4. **ShallowConvNet** (`src/train_shallow_convnet.py`): Classic oscillatory/band-power CNN (Schirrmeister et al., 2017: Temporal Conv $\rightarrow$ Spatial Conv $\rightarrow$ Squaring $\rightarrow$ MeanPool $\rightarrow$ Log) providing a complementary inductive bias to EEGNet.
-
-### Deep Learning Results (5-Fold Subject-Wise CV, 42 Subjects)
-
-> *Note: Fill in after running `python -m src.train_dl --device auto --resume` and `python -m src.compare_dl`.*
-
-| Model | Input | Params | Accuracy (%) | Balanced Acc. (%) | Precision (%) | Recall (%) | Target F1 (%) | Target F1 (Tuned, %) | ROC-AUC | Avg. Precision (AP) | Fit Time / Fold (s) |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **MLP** | 785 features | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| **EEGNet** | `[0, 1]s` epochs | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| **EEGNet + Attention** | `[0, 1]s` epochs | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| **ShallowConvNet** | `[0, 1]s` epochs | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-
----
-
-## 7. Unified ML vs DL Comparison, Brain Mapping & Explainability (RQ1–RQ3)
-
-### ML vs DL Statistical Comparison (`src/compare_all.py`)
-Loads completed results from both `artifacts/ml/` and `artifacts/dl/` without retraining, verifies identical `cv_splits.json`, and computes paired **Wilcoxon signed-rank tests** across all 42 subjects:
-
-| Comparison Pair (Best ML vs Best DL) | Metric | Mean ML | Mean DL | Mean Diff (DL − ML) | DL Wins / ML Wins (of 42) | Wilcoxon $p$-value |
+| E5 comparison (best ML vs best DL) | Metric | Mean ML | Mean DL | Mean Diff | DL / ML wins (of 42) | Wilcoxon $p$ |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| *TBD vs TBD* | Target F1 | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| *TBD vs TBD* | Balanced Accuracy | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| *TBD vs TBD* | ROC-AUC | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| *TBD vs TBD* | Average Precision | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| *TBD vs TBD* | F1 (tuned), Balanced Acc. (tuned), ROC-AUC, AP | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 
-### Brain Activity Mapping (`src/mapping.py`) & Quantitative DL Explainability (`src/explain_dl.py`)
-- **Group Brain Mapping (`artifacts/mapping/`):** Multi-window grand-average scalp topographies (`N1/P2: 100–200 ms`, `N2: 200–300 ms`, `P300: 300–600 ms`, `Late: 600–800 ms`) for Standard, Target, and Target − Standard, plus a 30-channel spatiotemporal ERP difference map.
-- **Quantitative XAI (`artifacts/dl/<model>/xai/`):**
-  - **Input $\times$ Gradient** spatiotemporal attribution map `(channels × time)` on held-out outer test folds.
-  - **Sliding 50 ms Temporal Occlusion** measuring ROC-AUC and Target-probability drop across time.
-  - **Learned Spatial Filter Topomaps** extracted directly from EEGNet depthwise spatial layers.
-  - **Neurophysiological Alignment (RQ3):** Quantitative Spearman $r$, Pearson $r$, Cosine similarity, and P300 enrichment ratio between DL attributions and the grand-average `|Target − Standard|` ERP map.
-  - **Faithfulness Verification:** Metric drop when masking the top-10% / top-20% most-attributed `(channel, time)` cells vs random masks of identical size.
-
-| DL Model | Spearman $r$ vs ERP | Cosine Sim. vs ERP | P300 Enrichment Ratio | Peak Occlusion Time (ms) | AUC Drop (Top-10% vs Random) | Top Attributed Channels |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **EEGNet** | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| **EEGNet + Attention** | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-
-**Overall Discussion & Takeaways (RQ1–RQ3):**
-- *RQ1 (Best single-trial performance): To be filled from `artifacts/comparison/ml_vs_dl_benchmark.csv`.*
-- *RQ2 (Does DL outperform ML?): To be filled using both fold-level metrics and the 42-subject paired Wilcoxon test (`ml_vs_dl_wilcoxon.csv`).*
-- *RQ3 (Are DL features explainable?): To be filled using `xai_summary.json` (alignment correlation, P300 enrichment, peak occlusion latency, and faithfulness drop).*
+### Implementation notes and caveats
+- **D1 (protocol change):** because ML models are now trained on inner-train (80% of training subjects) instead of 100%, the E0 numbers differ slightly from the progress report. Cite the old figures as "progress report" and the new ones as "E0 (unified protocol)".
+- **D5 (Euclidean Alignment, `__ea` runs):** the alignment matrix R_s = mean(X Xᵀ) / T is computed per subject from that subject's own unlabeled epochs and applied before `erp_bins` / xDAWN / DL. It uses no labels and no data from other subjects, but it is an **offline, transductive** evaluation: the test subject's unlabeled data is used to align it. It is not valid for `features*` inputs (raises `ValueError`).
+- **Equal-budget tuning (D11):** per outer fold, each model picks its hyperparameters on inner-val AP (`tuning` in `configs/config.yaml`; never a test metric). Grids have 4 candidates each (SVM `C`, logistic `C`, random-forest `min_samples_leaf`, xDAWN components x `C`, DL learning rate x dropout); LDA self-tunes (`shrinkage="auto"`) and has a single candidate. `n_candidates` and the chosen `params` are stored per fold.
+- **Seeds (D12):** stochastic models (`random_forest`, all DL) are repeated over `seeds.n = 3` model seeds; tuning runs on seed 0 only and the chosen candidate is reused for the other seeds. `metrics.csv` reports `n_seeds` and `<metric>_seed_std`; per-fold rows carry the `seed`.
+- **Statistics (D13):** `wilcoxon.csv` adds `median_diff`, the rank-biserial effect size `effect_size_rb` and Holm-corrected `p_holm` over the metrics tested.
+- **EEGNet kernel (D14):** `kern_length` is 125 (half of the 250 Hz sampling rate).
+- **Compute cost:** DL costs about 4 candidates + 2 extra seeds = 6 fits per outer fold. For a quick run set `tuning.enabled: false` and `seeds.n: 1` in the config.
+- **Selection without the test set (D10):** the best ML and DL runs are picked by `inner_val_ap_select_mean` (the seed-0 chosen candidate's inner-val AP; falls back to `inner_val_ap_mean` for older runs).
 
 ---
 
-## 8. Repository Structure & Quick Start (Colab / Kaggle / Local)
+## 6. Brain Mapping & Explainability (RQ3)
+
+- **Group Brain Mapping (`src/mapping.py` → `artifacts/mapping/`):** multi-window grand-average scalp topographies (`N1/P2: 100–200 ms`, `N2: 200–300 ms`, `P300: 300–600 ms`, `Late: 600–800 ms`) for Standard, Target, and Target − Standard, a 30-channel spatiotemporal ERP difference map, and a spatio-temporal cluster permutation test for Target − Standard.
+- **Run-based XAI (`src/explain.py` → `artifacts/runs/<run_id>/xai/`):**
+  - DL runs: **Integrated Gradients** attributions `(channels × time)` on held-out folds, sliding temporal occlusion, and faithfulness (masking top-attributed cells vs random masks).
+  - `lda__erp_bins`: **Haufe activation patterns** of the linear ERP-LDA.
+  - Both are compared quantitatively (Spearman, Pearson, cosine, P300 enrichment) with the grand-average |Target − Standard| ERP map.
+
+**Takeaways to fill in after the full run:**
+- *RQ1:* best single-trial performance from `artifacts/comparison/`.
+- *RQ2:* does DL outperform ML — fold-level metrics plus the 42-subject paired Wilcoxon test from E5.
+- *RQ3:* are learned features explainable — XAI summaries under `artifacts/runs/<run_id>/xai/`.
+
+---
+
+## 7. Repository Structure & Quick Start (Colab / Kaggle / Local)
 
 ### Repository Layout
 ```text
 configs/config.yaml
 notebooks/
-  unified_ml_dl_workflow.ipynb           # Unified Colab & Kaggle notebook (ML + DL + XAI + Compare)
-  colab_workflow.ipynb                   # Original Vietnamese ML-only Colab notebook
+  main.ipynb                             # English E0-E6 notebook (Colab / Kaggle / local)
 requirements.txt                         # Core EEG & ML dependencies
 requirements-dl.txt                      # PyTorch dependency for Deep Learning
-requirements-gpu.txt                     # Optional NVIDIA cuML GPU acceleration for SVM/LR
 src/
-  common.py, preprocess.py, qc.py, features.py, thresholding.py
-  # --- Branch 1: Machine Learning ---
-  models/lda.py, svm.py, random_forest.py, logistic_regression.py, xdawn_riemann.py
-  train_lda.py, train_svm.py, train_random_forest.py, train_logistic_regression.py
-  train_xdawn_riemann.py, train_ml.py, training.py, compare_ml.py
-  # --- Branch 2: Deep Learning ---
-  dl/models/mlp.py, eegnet.py, eegnet_attention.py, shallow_convnet.py
-  dl/training.py, dl/explain.py
-  train_mlp.py, train_eegnet.py, train_eegnet_attention.py, train_shallow_convnet.py
-  train_dl.py, compare_dl.py, explain_dl.py
-  # --- Mapping & Unified Fair Comparison ---
-  mapping.py, compare_all.py
-  evaluation.py, diagnostics.py, backends.py, visualize.py, model_plots.py, data_overview.py, notebook.py
+  common.py, data.py, preprocess.py, qc.py, features.py, thresholding.py
+  models/                                # lda, svm, random_forest, logistic_regression, xdawn_riemann, registry, estimators
+  dl/                                    # estimator.py, explain.py, models/ (mlp, eegnet, eegnet_attention, shallow_convnet)
+  cv.py, evaluation.py, experiments.py   # unified CV engine, metrics, E0-E6 definitions
+  run.py, compare.py, explain.py, mapping.py   # CLIs
+  explain_ml.py, xai_metrics.py          # XAI helpers
+  visualize.py, model_plots.py, data_overview.py, notebook.py
 tests/
-  test_pipeline.py, test_modular_workflow.py, test_notebook_reporting.py, test_ml_dl_upgrade.py
+  synthetic.py, test_pipeline.py, test_notebook.py, ... # offline unit tests on a synthetic dataset
 ```
 
+Outputs live under `artifacts/`: `cv_splits.json` (shared splits), `runs/<run_id>/` (`metrics.csv`, `metrics_per_fold.csv`, `metrics_per_subject.csv`, `oof_predictions.csv`, `run.json`, `done.json`, plus `history.csv` and `models/fold{k}.pt` for DL), `comparison/` and `mapping/`. A run is skipped on resume when `done.json.config_hash` matches; use `--overwrite` to force a rerun.
+
 ### Running on Google Colab or Kaggle
-Open [`notebooks/unified_ml_dl_workflow.ipynb`](notebooks/unified_ml_dl_workflow.ipynb) directly on **Google Colab** or **Kaggle** (GPU recommended for DL). It automatically detects the runtime, clones/updates this repository, links persistent artifact storage (Google Drive or Kaggle working directory), runs or resumes both ML and DL branches, generates group topographies & XAI figures, and loads everything into the unified comparison section.
+Open [`notebooks/main.ipynb`](notebooks/main.ipynb) on **Google Colab** or **Kaggle** (GPU recommended for DL). It detects the runtime, clones/updates this repository, links persistent artifact storage, and has one section per step E0–E6 that only calls the CLIs below and displays their results.
 
 ### Equivalent CLI Commands
 ```bash
@@ -208,29 +181,25 @@ python -m pip install -r requirements-dl.txt
 python -m src.preprocess --resume --raw-dir ./temp_raw
 python -m src.features
 
-# 3. Branch 1: Machine Learning (artifacts/ml/)
-python -m src.train_lda --device auto --resume
-python -m src.train_svm --device auto --resume
-python -m src.train_random_forest --device auto --resume
-python -m src.train_logistic_regression --device auto --resume
-python -m src.train_xdawn_riemann --resume
-python -m src.compare_ml
+# 3. Experiments: one run, one step, or everything
+python -m src.run --model eegnet --align ea --device auto
+python -m src.run --experiment E2
+python -m src.run --all --device auto            # add --overwrite to rerun
 
-# 4. Branch 2: Deep Learning (artifacts/dl/)
-python -m src.train_mlp --device auto --resume
-python -m src.train_eegnet --device auto --resume
-python -m src.train_eegnet_attention --device auto --resume
-python -m src.train_shallow_convnet --device auto --resume
-python -m src.compare_dl
+# 4. Aggregate runs, E5 selection and paired Wilcoxon -> artifacts/comparison/
+python -m src.compare
 
-# 5. Group Brain Activity Mapping & Quantitative DL Explainability (RQ3)
+# 5. Brain mapping (+ cluster permutation test) -> artifacts/mapping/
 python -m src.mapping
-python -m src.explain_dl --model eegnet --device auto
-python -m src.explain_dl --model eegnet_attention --device auto
 
-# 6. Unified ML vs DL Load & Fair Comparison (no retraining)
-python -m src.compare_all
+# 6. XAI for a run -> artifacts/runs/<run_id>/xai/
+python -m src.explain --run eegnet --device auto
+python -m src.explain --run lda__erp_bins
 
 # 7. Run offline unit tests
 python -m unittest discover -s tests -v
 ```
+
+### Limitations
+- Tuned models' selection score (`inner_val_ap_select_mean`) is a best-of-4 on inner-val, so it is slightly optimistic relative to LDA (a single analytic candidate); the outer test is unaffected.
+- The inner-validation split is used for three things at once: candidate (hyperparameter) choice, the F1 threshold and DL early stopping. Inner-val scores are therefore optimistic; only outer-test scores are unbiased.
