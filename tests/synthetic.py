@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
 
 from src.data import Dataset
@@ -44,3 +47,26 @@ def make_dataset(n_subjects=6, trials_per_subject=60, n_channels=4, target_rate=
         times=times,
         sfreq=250.0,
     )
+
+
+def write_artifacts(ds: Dataset, root: Path) -> None:
+    """Write a Dataset to disk in the schema checked by load_epochs and load_features."""
+    from src.features import FEATURE_SCHEMA_VERSION
+
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    x = (ds.epochs.astype(np.float64) * 1e-6).astype(np.float32)
+    np.save(root / "X.npy", x)
+    np.save(root / "y.npy", np.asarray(ds.y))
+    np.save(root / "groups.npy", np.asarray(ds.groups).astype(str))
+    np.save(root / "ch_names.npy", np.asarray(ds.channels).astype(str))
+    np.save(root / "times.npy", np.asarray(ds.times, dtype=np.float64))
+    meta = {"shape": list(x.shape), "units": "V", "sfreq": float(ds.sfreq),
+            "subjects": sorted(set(np.asarray(ds.groups).astype(str).tolist())), "dataset_id": "synthetic"}
+    (root / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+    if ds.features is not None:
+        np.save(root / "features.npy", np.asarray(ds.features, dtype=np.float32))
+        np.save(root / "feature_names.npy", np.asarray(ds.feature_names).astype(str))
+        info = {"source": {"dataset_id": "synthetic", "extractor_version": FEATURE_SCHEMA_VERSION},
+                "shape": list(ds.features.shape)}
+        (root / "feature_metadata.json").write_text(json.dumps(info), encoding="utf-8")
