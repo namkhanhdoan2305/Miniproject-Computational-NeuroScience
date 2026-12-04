@@ -7,7 +7,6 @@ import os
 
 import numpy as np
 import pandas as pd
-from IPython.display import HTML, Image, Markdown, display
 
 from .common import load_epochs, read_json
 
@@ -333,6 +332,7 @@ def _tuned_first(frame):
 
 def show_run(artifacts, run_id):
     """Display summary and per-fold tables (default and _tuned side by side) plus figures of one run."""
+    from IPython.display import Image, Markdown, display
     run = Path(artifacts) / "runs" / run_id
     display(Markdown(f"### Run `{run_id}`"))
     for filename, title in [("metrics.csv", "Summary"), ("metrics_per_fold.csv", "Per fold")]:
@@ -349,6 +349,7 @@ def show_run(artifacts, run_id):
 
 def show_experiment(artifacts, name):
     """Display the comparison table comparison/<name>.csv with default and tuned columns."""
+    from IPython.display import Markdown, display
     path = Path(artifacts) / "comparison" / f"{name}.csv"
     if not path.exists():
         print("Missing:", path)
@@ -359,10 +360,62 @@ def show_experiment(artifacts, name):
 
 
 def explain_run_ids(artifacts, default=("lda__erp_bins", "eegnet")):
-    """Run ids for E6: the ML/DL winners in comparison/wilcoxon.csv when available, else the defaults."""
-    path = Path(artifacts) / "comparison" / "wilcoxon.csv"
-    if path.exists():
-        frame = pd.read_csv(path)
-        if len(frame) and {"run_a", "run_b"} <= set(frame.columns):
-            return [str(frame["run_a"].iloc[0]), str(frame["run_b"].iloc[0])]
-    return list(default)
+    """Run ids for E6: ``lda__erp_bins`` plus the best DL run (highest inner_val_ap_mean).
+
+    Only runs with a done.json are returned; falls back to ``default`` when no DL run can be selected.
+    """
+    root = Path(artifacts)
+    ids = [default[0]]
+    summary = root / "comparison" / "summary.csv"
+    best = default[1]
+    if summary.exists():
+        from .compare import select_best
+        try:
+            best = select_best(pd.read_csv(summary), "DL")
+        except (ValueError, KeyError):
+            pass
+    ids.append(best)
+    return [r for r in dict.fromkeys(ids) if (root / "runs" / r / "done.json").exists()]
+
+
+def _figures(directory, names=None):
+    from IPython.display import Image, Markdown, display
+    paths = [Path(directory) / n for n in names] if names else sorted(Path(directory).glob("*.png"))
+    for path in paths:
+        if path.exists():
+            display(Markdown(f"`{path.name}`"))
+            display(Image(filename=str(path)))
+
+
+def show_dataset_summary(artifacts):
+    """Print cohort counts from metadata.json/y/groups/ch_names and show dataset figures; QC is optional."""
+    root = Path(artifacts)
+    meta = read_json(root / "metadata.json")
+    y = np.load(root / "y.npy", mmap_mode="r", allow_pickle=False)
+    groups = np.load(root / "groups.npy", mmap_mode="r", allow_pickle=False)
+    channels = np.load(root / "ch_names.npy", allow_pickle=False)
+    n_target = int((y == 1).sum())
+    print(f"Subjects: {len(np.unique(groups))}\nTrials: {len(y)}\n"
+          f"Standard: {len(y) - n_target}\nTarget: {n_target} ({n_target / max(len(y), 1):.1%})\n"
+          f"Channels: {len(channels)}\nSampling rate: {meta.get('sfreq', 'n/a')} Hz\n"
+          f"Epoch array shape: {tuple(meta.get('shape', []))}")
+    _figures(root, ["dataset_overview.png", "processed_trial_examples.png", "erp_sub01_check.png"])
+    qc = sorted(root.glob("qc/*/*.png")) + sorted(root.glob("qc/*/*/*.png"))
+    if qc:
+        from IPython.display import Image, Markdown, display
+        for path in qc[:12]:
+            display(Markdown(f"`{path.relative_to(root)}`"))
+            display(Image(filename=str(path)))
+    else:
+        print("No QC figures found (QC is optional and was not generated).")
+
+
+def show_feature_summary(artifacts):
+    """Print the handcrafted feature count and a few names from feature_metadata.json/feature_names.npy."""
+    root = Path(artifacts)
+    info = read_json(root / "feature_metadata.json")
+    names = np.load(root / "feature_names.npy", allow_pickle=False)
+    shape = info.get("shape", [None, len(names)])
+    print(f"Feature matrix: {shape[0]} trials x {shape[1]} features")
+    print("Examples:", ", ".join(map(str, names[:5])))
+    _figures(root, ["feature_distributions.png"])
