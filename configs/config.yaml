@@ -114,6 +114,8 @@ deep_learning:
     filter_time_length: 25
     pool_time_length: 75
     pool_time_stride: 15
+seeds:
+  n: 3  # model-seed repeats for stochastic models (random_forest, DL); tuning runs on seed 0 only
 tuning:
   enabled: true
   metric: inner_val_ap  # selection criterion, never a test metric

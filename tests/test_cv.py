@@ -19,6 +19,7 @@ class CVTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.config = load_config()
         self.config["tuning"]["enabled"] = False
+        self.config["seeds"]["n"] = 1
         self.config["paths"]["artifacts"] = str(self.root)
         self.config["training"]["cv_folds"] = 3
         self.config["training"]["rf_estimators"] = 20
@@ -30,7 +31,7 @@ class CVTests(unittest.TestCase):
         run = self.root / "runs" / "lda"
         oof = pd.read_csv(run / "oof_predictions.csv")
         self.assertEqual(sorted(oof.trial_index), list(range(len(self.ds.y))))
-        self.assertListEqual(list(oof.columns), ["trial_index", "subject", "fold", "y_true", "score", "y_pred", "y_pred_tuned"])
+        self.assertListEqual(list(oof.columns), ["trial_index", "subject", "fold", "seed", "y_true", "score", "y_pred", "y_pred_tuned"])
         for m in THRESHOLD_METRICS:
             self.assertIn(f"{m}_tuned_mean", summary.columns)
         for c in ("inner_val_ap_mean", "inner_train_f1_tuned_mean", "threshold_tuned_mean", "roc_auc_mean"):
@@ -159,3 +160,83 @@ class CVTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeedTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.config = load_config()
+        self.config["tuning"]["enabled"] = False
+        self.config["seeds"]["n"] = 2
+        self.config["paths"]["artifacts"] = str(self.root)
+        self.config["training"]["cv_folds"] = 3
+        self.config["training"]["rf_estimators"] = 20
+        self.ds = make_dataset()
+
+    def test_stochastic_model_repeats_over_seeds(self):
+        summary = run_cv(self.config, self.ds, RunSpec("random_forest"), device="cpu")
+        run = self.root / "runs/random_forest"
+        folds = pd.read_csv(run / "metrics_per_fold.csv")
+        self.assertEqual(len(folds), 6)
+        self.assertEqual(set(folds.seed), {0, 1})
+        self.assertEqual(int(summary.n_seeds[0]), 2)
+        self.assertTrue(np.isfinite(summary.f1_tuned_seed_std[0]))
+        self.assertNotIn("seed_mean", summary.columns)
+        subjects = pd.read_csv(run / "metrics_per_subject.csv")
+        self.assertEqual(len(subjects), len(np.unique(self.ds.groups)))
+        self.assertListEqual(list(subjects.columns[:4]), ["subject", "fold", "n_trials", "n_target"])
+        oof = pd.read_csv(run / "oof_predictions.csv")
+        self.assertEqual(set(oof.seed), {0, 1})
+        self.assertEqual(len(oof), 2 * len(self.ds.y))
+
+    def test_deterministic_model_ignores_seeds(self):
+        summary = run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        self.assertEqual(int(summary.n_seeds[0]), 1)
+        self.assertTrue(np.isnan(summary.f1_tuned_seed_std[0]))
+        self.assertEqual(len(pd.read_csv(self.root / "runs/lda/metrics_per_fold.csv")), 3)
+
+    def test_changing_seeds_reruns_only_stochastic_models(self):
+        run_cv(self.config, self.ds, RunSpec("random_forest"), device="cpu")
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        stamps = [(self.root / f"runs/{m}/done.json").stat().st_mtime_ns for m in ("random_forest", "lda")]
+        self.config["seeds"]["n"] = 3
+        run_cv(self.config, self.ds, RunSpec("random_forest"), device="cpu")
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        new = [(self.root / f"runs/{m}/done.json").stat().st_mtime_ns for m in ("random_forest", "lda")]
+        self.assertNotEqual(stamps[0], new[0])
+        self.assertEqual(stamps[1], new[1])
+
+    def test_seeds_reuse_choice_and_keep_inner_split(self):
+        from unittest import mock
+        from src import cv
+        from src.models.registry import get_spec
+        self.config["tuning"]["enabled"] = True
+        self.config["tuning"]["grids"]["random_forest"] = [{"training": {"rf_min_samples_leaf": 1}},
+                                                           {"training": {"rf_min_samples_leaf": 10}}]
+        splits_seen, offsets = [], []
+        real_split = cv.split_inner_subjects
+        real_fit = cv._fit_candidate
+
+        def spy_split(*a, **kw):
+            out = real_split(*a, **kw)
+            splits_seen.append((a[-1], out[0].tolist(), out[1].tolist()))
+            return out
+
+        def spy_fit(*a, **kw):
+            offsets.append(a[-1] if len(a) > 9 else kw.get("seed_offset"))
+            return real_fit(*a, **kw)
+
+        with mock.patch.object(cv, "split_inner_subjects", spy_split), mock.patch.object(cv, "_fit_candidate", spy_fit):
+            run_cv(self.config, self.ds, RunSpec("random_forest"), device="cpu")
+        folds = pd.read_csv(self.root / "runs/random_forest/metrics_per_fold.csv")
+        for _, g in folds.groupby("fold"):
+            self.assertEqual(g.params.nunique(), 1)
+            self.assertListEqual(list(g.n_candidates), [2, 1])
+        self.assertEqual(len(splits_seen), 6)
+        for k in range(3):  # per fold, both seeds see the same inner split (base seed + k)
+            self.assertEqual(splits_seen[2 * k], splits_seen[2 * k + 1])
+        self.assertEqual(sorted(set(offsets)), [0, 1000])
+        self.assertEqual(offsets.count(0), 6)  # 2 candidates x 3 folds
+        self.assertEqual(offsets.count(1000), 3)

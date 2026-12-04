@@ -15,6 +15,7 @@ class TorchEstimatorTests(unittest.TestCase):
     def setUp(self):
         self.config = load_config()
         self.config["tuning"]["enabled"] = False
+        self.config["seeds"]["n"] = 1
         self.config["deep_learning"].update(max_epochs=3, patience=2, batch_size=32)
         self.ds = make_dataset()
         tr = np.isin(self.ds.groups, np.unique(self.ds.groups)[:4])

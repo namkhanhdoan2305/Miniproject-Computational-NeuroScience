@@ -40,7 +40,10 @@ def explain_erp_run(config: dict, run_dir: Path, run_info: dict, ds) -> dict:
     x = build_input(ds, "erp_bins", run_info.get("align"))
     n_ch = len(ds.channels)
     n_bins = x.shape[1] // n_ch
-    oof = pd.read_csv(run_dir / "oof_predictions.csv").sort_values("trial_index")
+    oof = pd.read_csv(run_dir / "oof_predictions.csv")
+    if "seed" in oof.columns:  # multi-seed runs: explain the seed-0 scores only
+        oof = oof[oof["seed"] == 0]
+    oof = oof.sort_values("trial_index")
     idx = oof["trial_index"].to_numpy(dtype=int)
     pattern = activation_pattern(x[idx], oof["score"].to_numpy()).reshape(n_ch, n_bins)
     # Binning and averaging are both linear, so the binned grand-average ERP equals the ERP of the bins.

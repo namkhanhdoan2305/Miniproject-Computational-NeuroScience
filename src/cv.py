@@ -25,10 +25,12 @@ from .thresholding import split_inner_subjects, tune_threshold
 
 THRESHOLD_METRICS = ("accuracy", "balanced_accuracy", "precision", "recall", "f1")
 TUNED_COLUMNS = tuple(f"{m}_tuned" for m in THRESHOLD_METRICS)
-FOLD_INFO_COLUMNS = ("fold", "params", "n_candidates", "n_test", "threshold_default", "threshold_tuned", "inner_train_f1_tuned",
+FOLD_INFO_COLUMNS = ("fold", "seed", "params", "n_candidates", "n_test", "threshold_default", "threshold_tuned", "inner_train_f1_tuned",
                      "inner_val_f1_tuned", "inner_val_ap", "fit_seconds")
 SUBJECT_INFO_COLUMNS = ("subject", "fold", "n_trials", "n_target")
-OOF_COLUMNS = ("trial_index", "subject", "fold", "y_true", "score", "y_pred", "y_pred_tuned")
+SEED_STD_METRICS = ("f1_tuned", "balanced_accuracy_tuned", "roc_auc", "average_precision")
+SEED_STRIDE = 1000  # model seed of repeat s is base_seed + SEED_STRIDE * s
+OOF_COLUMNS = ("trial_index", "subject", "fold", "seed", "y_true", "score", "y_pred", "y_pred_tuned")
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,13 @@ def _dataset_fingerprint(ds: Dataset) -> dict:
 RUNTIME_TRAINING_KEYS = ("n_jobs", "device", "save_fold_models", "diagnostics")  # do not affect results
 
 
+def n_seeds(config: dict, model_key: str) -> int:
+    """Number of seed repeats: `seeds.n` for stochastic models, 1 otherwise."""
+    if not get_spec(model_key).stochastic:
+        return 1
+    return max(1, int((config.get("seeds") or {}).get("n", 1)))
+
+
 def config_hash(config: dict, spec: RunSpec, ds: Dataset) -> str:
     """Fingerprint of the run spec, relevant config, the dataset signature and the saved split manifest."""
     training = {k: v for k, v in config["training"].items() if k not in RUNTIME_TRAINING_KEYS}
@@ -106,10 +115,13 @@ def config_hash(config: dict, spec: RunSpec, ds: Dataset) -> str:
         "preprocessing": {k: v for k, v in (config.get("preprocessing") or {}).items() if k != "n_jobs"},
         "features": config.get("features"),
         "seed": config["seed"],
+        "n_seeds": n_seeds(config, spec.model),
         "tuning": {"enabled": bool((config.get("tuning") or {}).get("enabled", False)),
                    "metric": (config.get("tuning") or {}).get("metric"),
                    "grid": model_grid(config, spec.model)},  # only this model's own grid
     }
+    if not get_spec(spec.model).stochastic:
+        del payload["n_seeds"]  # deterministic runs keep their hash when seeds.n changes
     if get_spec(spec.model).family == "DL":
         payload["deep_learning"] = config["deep_learning"]
     if spec.model == "xdawn_riemann":
@@ -145,9 +157,13 @@ def _metric_row(y, scores, pred, pred_tuned) -> dict:
     return row
 
 
-def _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device):
-    """Fit one candidate (overrides deep-merged into a config copy) on inner-train; returns (est, seconds)."""
+def _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device, seed_offset=0):
+    """Fit one candidate (overrides deep-merged into a config copy) on inner-train; returns (est, seconds).
+
+    `seed_offset` shifts only the model's randomness (build seed, DL seeding), never the data split.
+    """
     cfg = deep_merge(config, candidate)
+    cfg["seed"] = int(cfg["seed"]) + seed_offset
     if model.family == "DL":
         from .dl.estimator import seed_everything
         seed_everything(int(cfg["seed"]) + k)
@@ -156,7 +172,7 @@ def _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device):
     return est, time.perf_counter() - started
 
 
-def _select_candidate(config, model, x, y, in_tr, in_val, k, device):
+def _select_candidate(config, model, x, y, in_tr, in_val, k, device, seed_offset=0):
     """Fit every grid candidate on inner-train and keep the best by inner-val AP (ties -> first, NaN = worst).
 
     Returns (estimator, candidate, n_candidates, total_fit_seconds).
@@ -165,7 +181,7 @@ def _select_candidate(config, model, x, y, in_tr, in_val, k, device):
     best = None
     total = 0.0
     for cand in grid:
-        est, seconds = _fit_candidate(config, model, cand, x, y, in_tr, in_val, k, device)
+        est, seconds = _fit_candidate(config, model, cand, x, y, in_tr, in_val, k, device, seed_offset)
         total += seconds
         ap = float(average_precision_score(y[in_val], est.score(x[in_val])))
         key = -np.inf if np.isnan(ap) else ap
@@ -174,8 +190,10 @@ def _select_candidate(config, model, x, y, in_tr, in_val, k, device):
     return best[1], best[2], len(grid), total
 
 
-def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=None):
+def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=None, seed_offset=0):
     """Select (or reuse `candidate`) on inner-val, tune the threshold, score outer-test.
+
+    The inner split always uses the base seed; `seed_offset` only changes the model seed.
 
     Returns (estimator, fold metric row, test scores, default predictions, tuned predictions).
     """
@@ -183,9 +201,10 @@ def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=Non
         groups[train], y[train], float(config["deep_learning"]["val_fraction"]), int(config["seed"]) + k)
     in_tr, in_val = train[in_tr_rel], train[in_val_rel]
     if candidate is None:
-        est, candidate, n_candidates, fit_seconds = _select_candidate(config, model, x, y, in_tr, in_val, k, device)
+        est, candidate, n_candidates, fit_seconds = _select_candidate(
+            config, model, x, y, in_tr, in_val, k, device, seed_offset)
     else:
-        est, fit_seconds = _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device)
+        est, fit_seconds = _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device, seed_offset)
         n_candidates = 1
     s_val = est.score(x[in_val])
     t, val_f1 = tune_threshold(y[in_val], s_val, "f1")
@@ -193,6 +212,7 @@ def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=Non
     s_test = est.score(x[test])
     row = {
         "fold": k,
+        "seed": seed_offset // SEED_STRIDE,
         "params": json.dumps(candidate, sort_keys=True),
         "n_candidates": int(n_candidates),
         "n_test": int(len(test)),
@@ -232,35 +252,55 @@ def run_cv(config: dict, ds: Dataset, spec: RunSpec, device: str = "auto", overw
     groups = np.asarray(ds.groups)
     fold_rows, subject_rows, oof, histories = [], [], [], []
     n_params = None
+    n_rep = n_seeds(config, spec.model)
     for k, (train, test) in enumerate(splits, start=1):
-        est, row, s_test, pred, pred_tuned = _run_fold(config, model, x, y, groups, k, train, test, device)
-        fold_rows.append(row)
-        n_params = getattr(est, "n_params", None)
-        oof.append(pd.DataFrame({"trial_index": test, "subject": groups[test], "fold": k, "y_true": y[test],
-                                 "score": s_test, "y_pred": pred, "y_pred_tuned": pred_tuned}))
-        for subject in np.unique(groups[test]):
-            m = groups[test] == subject
-            subject_rows.append({"subject": subject, "fold": k, "n_trials": int(m.sum()),
-                                 "n_target": int(y[test][m].sum()),
-                                 **_metric_row(y[test][m], s_test[m], pred[m], pred_tuned[m])})
-        if model.family == "DL":
-            (run_dir / "models").mkdir(exist_ok=True)
-            est.save(run_dir / "models" / f"fold{k}.pt")
-            histories.append(est.history.assign(fold=k)[["fold", *est.history.columns]])
-        LOGGER.info("%s fold %d: f1_tuned=%.3f roc_auc=%.3f", spec.run_id, k, row["f1_tuned"], row["roc_auc"])
+        candidate = None
+        for seed in range(n_rep):
+            est, row, s_test, pred, pred_tuned = _run_fold(
+                config, model, x, y, groups, k, train, test, device, candidate, seed * SEED_STRIDE)
+            if seed == 0:
+                candidate = json.loads(row["params"])  # seeds >= 1 reuse the seed-0 choice, no search
+                n_params = getattr(est, "n_params", None)
+            fold_rows.append(row)
+            oof.append(pd.DataFrame({"trial_index": test, "subject": groups[test], "fold": k, "seed": seed,
+                                     "y_true": y[test], "score": s_test, "y_pred": pred,
+                                     "y_pred_tuned": pred_tuned}))
+            for subject in np.unique(groups[test]):
+                m = groups[test] == subject
+                subject_rows.append({"subject": subject, "fold": k, "n_trials": int(m.sum()),
+                                     "n_target": int(y[test][m].sum()),
+                                     **_metric_row(y[test][m], s_test[m], pred[m], pred_tuned[m])})
+            if model.family == "DL":
+                if seed == 0:  # only the seed-0 model is saved (explain reads it)
+                    (run_dir / "models").mkdir(exist_ok=True)
+                    est.save(run_dir / "models" / f"fold{k}.pt")
+                hist = est.history.assign(fold=k, seed=seed)
+                histories.append(hist[["fold", "seed", *est.history.columns]])
+            LOGGER.info("%s fold %d seed %d: f1_tuned=%.3f roc_auc=%.3f", spec.run_id, k, seed,
+                        row["f1_tuned"], row["roc_auc"])
 
     folds = pd.DataFrame(fold_rows, columns=[*FOLD_INFO_COLUMNS, *METRICS, *TUNED_COLUMNS])
     folds.to_csv(run_dir / "metrics_per_fold.csv", index=False)
-    pd.DataFrame(subject_rows, columns=[*SUBJECT_INFO_COLUMNS, *METRICS, *TUNED_COLUMNS]).to_csv(
-        run_dir / "metrics_per_subject.csv", index=False)
+    subject_cols = [*METRICS, *TUNED_COLUMNS]
+    subjects = pd.DataFrame(subject_rows, columns=[*SUBJECT_INFO_COLUMNS, *subject_cols])
+    subjects = subjects.groupby(list(SUBJECT_INFO_COLUMNS), sort=False, as_index=False)[subject_cols].mean()
+    subjects.to_csv(run_dir / "metrics_per_subject.csv", index=False)
     pd.concat(oof, ignore_index=True)[list(OOF_COLUMNS)].to_csv(run_dir / "oof_predictions.csv", index=False)
     if histories:
         pd.concat(histories, ignore_index=True).to_csv(run_dir / "history.csv", index=False)
     summary = {"model": model.name, "run_id": spec.run_id, "family": model.family, "input": kind,
                "align": spec.align, "n_params": n_params}
-    for col in folds.select_dtypes("number").columns.drop("fold"):
-        summary[f"{col}_mean"] = float(folds[col].mean())
-        summary[f"{col}_std"] = float(folds[col].std(ddof=1))
+    numeric = folds.select_dtypes("number").columns.drop(["fold", "seed"])
+    per_fold = folds.groupby("fold", sort=True)[list(numeric)].mean()  # seeds averaged within each fold
+    seed0 = folds[folds["seed"] == 0].set_index("fold")
+    per_fold["n_candidates"] = seed0["n_candidates"]  # search happens on seed 0 only
+    for col in numeric:
+        summary[f"{col}_mean"] = float(per_fold[col].mean())
+        summary[f"{col}_std"] = float(per_fold[col].std(ddof=1))
+    summary["n_seeds"] = n_rep
+    seed_means = folds.groupby("seed")[list(SEED_STD_METRICS)].mean()
+    for m in SEED_STD_METRICS:
+        summary[f"{m}_seed_std"] = float(seed_means[m].std(ddof=1)) if n_rep > 1 else float("nan")
     result = pd.DataFrame([summary])
     result.to_csv(run_dir / "metrics.csv", index=False)
     write_json(done_path, {"config_hash": digest, "run_id": spec.run_id,
