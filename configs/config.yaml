@@ -83,3 +83,41 @@ qc:
 visualization:
   channels: [Fz, Cz, Pz]
   distribution_features: [p300_mean_uv, log10_power_theta, spectral_entropy, shannon_entropy]
+xdawn:
+  n_components: 4
+  reg: 0.1
+  logistic_c: 1.0
+  tune_threshold: true
+deep_learning:
+  device: auto  # auto uses cuda > mps > cpu
+  batch_size: 64
+  max_epochs: 60
+  patience: 10
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  val_fraction: 0.2
+  dropout: 0.25
+  loss: weighted_bce  # weighted_bce or focal
+  focal_gamma: 2.0
+  tune_threshold: true
+  num_workers: 0
+  mlp:
+    hidden_dims: [256, 64]
+  eegnet:
+    f1: 8
+    d: 2
+    f2: 16
+    kern_length: 64
+  shallow_convnet:
+    n_filters_time: 40
+    n_filters_spat: 40
+    filter_time_length: 25
+    pool_time_length: 75
+    pool_time_stride: 15
+mapping:
+  windows:
+    N1_P2: [0.1, 0.2]
+    N2: [0.2, 0.3]
+    P300: [0.3, 0.6]
+    Late: [0.6, 0.8]
+

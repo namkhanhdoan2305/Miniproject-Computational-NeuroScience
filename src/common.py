@@ -64,6 +64,32 @@ def load_config(path=DEFAULT_CONFIG):
         raise ValueError("qc.detail_subjects must be a list of subject IDs")
     if min(config["qc"]["trace_seconds"], config["qc"]["psd_seconds"]) <= 0:
         raise ValueError("QC trace/PSD durations must be positive.")
+    xdawn = config.setdefault("xdawn", {})
+    xdawn.setdefault("n_components", 4)
+    xdawn.setdefault("reg", 0.1)
+    xdawn.setdefault("logistic_c", 1.0)
+    xdawn.setdefault("tune_threshold", True)
+    dl = config.setdefault("deep_learning", {})
+    dl.setdefault("device", "auto")
+    dl.setdefault("batch_size", 64)
+    dl.setdefault("max_epochs", 60)
+    dl.setdefault("patience", 10)
+    dl.setdefault("learning_rate", 1e-3)
+    dl.setdefault("weight_decay", 1e-4)
+    dl.setdefault("val_fraction", 0.2)
+    dl.setdefault("dropout", 0.25)
+    dl.setdefault("loss", "weighted_bce")
+    dl.setdefault("focal_gamma", 2.0)
+    dl.setdefault("tune_threshold", True)
+    dl.setdefault("num_workers", 0)
+    dl.setdefault("mlp", {"hidden_dims": [256, 64]})
+    dl.setdefault("eegnet", {"f1": 8, "d": 2, "f2": 16, "kern_length": 64})
+    dl.setdefault("shallow_convnet", {
+        "n_filters_time": 40, "n_filters_spat": 40, "filter_time_length": 25,
+        "pool_time_length": 75, "pool_time_stride": 15,
+    })
+    mapping = config.setdefault("mapping", {})
+    mapping.setdefault("windows", {"N1_P2": [0.1, 0.2], "N2": [0.2, 0.3], "P300": [0.3, 0.6], "Late": [0.6, 0.8]})
     return config
 
 
@@ -90,7 +116,7 @@ def read_json(path):
 
 
 def package_versions():
-    packages = ["numpy", "scipy", "mne", "scikit-learn", "PyWavelets", "huggingface_hub", "cuml-cu12", "cupy-cuda12x"]
+    packages = ["numpy", "scipy", "mne", "scikit-learn", "PyWavelets", "huggingface_hub", "torch", "cuml-cu12", "cupy-cuda12x"]
     result = {}
     for package in packages:
         try:

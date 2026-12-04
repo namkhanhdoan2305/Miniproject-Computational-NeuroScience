@@ -1,8 +1,13 @@
-# Phân loại EEG từng trial: Oddball Standard / Target
+# Phân loại EEG từng trial: Oddball Standard / Target (ML & Deep Learning)
 
-Codebase xử lý tín hiệu EEG, trích xuất đặc trưng thủ công và so sánh **Shrinkage LDA, SVM RBF, Random Forest, Logistic Regression L2**. Dữ liệu [duylplsn/oddball](https://huggingface.co/datasets/duylplsn/oddball) gồm 42 người, BrainVision + BIDS. Bài toán nhị phân: **standard/frequent → 0, target → 1; loại distractor**. Không có Deep Learning.
+Codebase xử lý tín hiệu EEG, lập bản đồ hoạt động não toàn nhóm, và so sánh công bằng hai nhánh độc lập trên **cùng 5-fold subject-wise CV & cùng cửa sổ `[0.0, 1.0]s`**:
+- **Nhánh Machine Learning (`artifacts/ml/`):** Shrinkage LDA, RBF SVM, Random Forest, L2 Logistic Regression, và cầu nối **xDAWN + Riemannian Tangent Space**.
+- **Nhánh Deep Learning (`artifacts/dl/`):** MLP (trên 785 đặc trưng), **EEGNet**, **EEGNet + Temporal Attention**, **ShallowConvNet**, kèm **Quantitative Explainability (XAI)**.
 
-[Mở notebook thực nghiệm trên Colab](https://colab.research.google.com/github/namkhanhdoan2305/Miniproject-Computational-NeuroScience/blob/main/notebooks/colab_workflow.ipynb). Notebook trình bày bằng tiếng Việt theo cấu trúc kỹ thuật: mục tiêu và dữ liệu, phương pháp tiền xử lý, đặc trưng, thiết kế đánh giá, kết quả từng mô hình và thảo luận. Có công thức, tham chiếu tài liệu, bảng cấu hình thực tế và chú thích hình. Mỗi thuật toán chạy ở **một cell riêng**; bảng và nhận xét định lượng được tạo từ kết quả của lần chạy. Logic xử lý và huấn luyện nằm trong repo; hướng dẫn thao tác được giữ trong README này.
+Dữ liệu [duylplsn/oddball](https://huggingface.co/datasets/duylplsn/oddball) (mirror của [GigaDB 100990 / Nencki-Symfonia](http://gigadb.org/dataset/100990)) gồm 42 người, BrainVision + BIDS. Bài toán nhị phân: **standard/frequent → 0, target → 1; loại distractor**.
+
+- **Notebook tổng hợp Colab / Kaggle (ML + DL + XAI + So sánh):** [`notebooks/unified_ml_dl_workflow.ipynb`](notebooks/unified_ml_dl_workflow.ipynb) — tự nhận diện Colab/Kaggle, chạy hoặc nạp trực tiếp kết quả từ cả hai nhánh ML & DL.
+- **Notebook ML gốc trên Colab:** [Mở trên Colab](https://colab.research.google.com/github/namkhanhdoan2305/Miniproject-Computational-NeuroScience/blob/main/notebooks/colab_workflow.ipynb).
 
 ## Chạy trên Google Colab
 
@@ -191,17 +196,45 @@ Mặc định QC chi tiết cho sub-01/02/03 trong lúc preprocessing mới; m�
 ```text
 configs/config.yaml
 notebooks/colab_workflow.ipynb
+notebooks/unified_ml_dl_workflow.ipynb   # Notebook chung cho Colab & Kaggle (ML + DL + XAI + Compare)
 src/
-  common.py, preprocess.py, qc.py, features.py
-  models/lda.py, svm.py, random_forest.py, logistic_regression.py
+  common.py, preprocess.py, qc.py, features.py, thresholding.py
+  # --- Nhánh Machine Learning ---
+  models/lda.py, svm.py, random_forest.py, logistic_regression.py, xdawn_riemann.py
   train_lda.py, train_svm.py, train_random_forest.py, train_logistic_regression.py
-  train_ml.py          # CLI tổng hợp hoặc --model
-  training.py          # fit, CV, xuất từng model, kiểm tra tính tương thích
-  evaluation.py        # GroupKFold và metrics dùng chung
-  diagnostics.py       # inner learning curves / loss thật khi có ý nghĩa
-  backends.py          # cuML tùy chọn và CPU fallback
-  compare_ml.py        # tổng hợp bốn run
-  visualize.py, model_plots.py, data_overview.py, notebook.py
+  train_xdawn_riemann.py                 # Cầu nối xDAWN + Riemannian Tangent Space
+  train_ml.py, training.py, compare_ml.py
+  # --- Nhánh Deep Learning ---
+  dl/models/mlp.py, eegnet.py, eegnet_attention.py, shallow_convnet.py
+  dl/training.py, dl/explain.py
+  train_mlp.py, train_eegnet.py, train_eegnet_attention.py, train_shallow_convnet.py
+  train_dl.py, compare_dl.py, explain_dl.py
+  # --- Mapping & So sánh tổng hợp ML vs DL ---
+  mapping.py                             # Group-level scalp topography & ERP channel-time map
+  compare_all.py                         # Load ML + DL, kiểm tra fairness, Wilcoxon 42 người
+  evaluation.py, diagnostics.py, backends.py, visualize.py, model_plots.py, data_overview.py, notebook.py
+```
+
+### Chạy nhánh Deep Learning, XAI & So sánh ML vs DL
+
+```bash
+# Cầu nối ML chuyên biệt EEG
+python -m src.train_xdawn_riemann --resume
+
+# Nhánh Deep Learning (tự nhận CUDA / MPS / CPU; cài thêm requirements-dl.txt nếu chạy local)
+python -m src.train_mlp --device auto --resume
+python -m src.train_eegnet --device auto --resume
+python -m src.train_eegnet_attention --device auto --resume
+python -m src.train_shallow_convnet --device auto --resume
+python -m src.compare_dl
+
+# Lập bản đồ hoạt động não toàn nhóm & Giải thích định lượng DL (RQ3)
+python -m src.mapping
+python -m src.explain_dl --model eegnet --device auto
+python -m src.explain_dl --model eegnet_attention --device auto
+
+# Load và so sánh công bằng toàn bộ kết quả ML + DL (không train lại)
+python -m src.compare_all
 ```
 
 Cấu hình tại [`configs/config.yaml`](configs/config.yaml). Không đổi bộ lọc/ICA chỉ để bật QC hoặc GPU. Khi đổi preprocessing dùng checkpoint/output mới hoặc `--overwrite` có chủ đích; khi đổi feature settings chạy lại `src.features`, rồi train lại models. Kết quả cũ được phát hiện qua dataset/feature signature. Nếu runtime bị tắt cưỡng bức, thư mục raw tạm có thể còn lại; chỉ xóa khi chắc chắn không có tiến trình tải/xử lý đang chạy.

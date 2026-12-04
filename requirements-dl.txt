@@ -1,0 +1,3 @@
+# Deep Learning dependencies (pre-installed on Colab & Kaggle GPUs; install locally if needed).
+-r requirements.txt
+torch>=2.1,<3
