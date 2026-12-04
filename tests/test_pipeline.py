@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-import pickle
 import shutil
 import tempfile
 from types import SimpleNamespace
@@ -15,12 +14,10 @@ from unittest.mock import patch
 import mne
 import numpy as np
 import pandas as pd
-from PIL import Image
 from scipy.stats import t as student_t
-from sklearn.metrics import average_precision_score, precision_score, recall_score, roc_auc_score
 from threadpoolctl import threadpool_limits
 
-from src import features, preprocess, train_ml, visualize
+from src import evaluation, features, preprocess, visualize
 from src.common import load_config, load_epochs, read_json
 
 
@@ -199,48 +196,6 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(metadata["revision"], "immutable-test-sha")
         self.assertEqual(set(groups), set(subjects))
         features.run(self.config)
-        with threadpool_limits(limits=1):
-            metrics = train_ml.run(self.config)
-        self.assertEqual(set(metrics.model), {"SVM", "RandomForest", "LDA", "LogisticRegression"})
-        self.assertTrue(np.isfinite(metrics.select_dtypes(include="number")).all().all())
-        for split in read_json(output / "cv_splits.json"):
-            self.assertFalse(set(split["train_subjects"]) & set(split["test_subjects"]))
-        oof = pd.read_csv(output / "oof_predictions.csv")
-        self.assertEqual(len(oof), len(y) * 4)
-        self.assertFalse(oof.duplicated(["model", "trial_index"]).any())
-        for name in ("svm", "randomforest", "lda", "logisticregression"):
-            matrix = pd.read_csv(output / f"confusion_matrix_{name}.csv", index_col=0)
-            self.assertEqual(matrix.to_numpy().sum(), len(y))
-            with (output / "models" / f"{name}_final.pkl").open("rb") as handle:
-                bundle = pickle.load(handle)
-            self.assertEqual(bundle["pipeline"].predict(np.load(output / "features.npy")[:2]).shape, (2,))
-            self.assertTrue((output / f"confusion_matrix_{name}.png").exists())
-            with (output / "models" / f"{name}_fold1.pkl").open("rb") as handle:
-                fold_model = pickle.load(handle)["pipeline"]
-            test_subjects = read_json(output / "cv_splits.json")[0]["test_subjects"]
-            training = ~np.isin(groups, test_subjects)
-            np.testing.assert_allclose(fold_model[0].mean_, np.load(output / "features.npy")[training].mean(axis=0, dtype=np.float64))
-        lda = train_ml.build_models(self.config)["LDA"][-1]
-        self.assertEqual(lda.priors, [0.5, 0.5])
-        for row in pd.read_csv(output / "metrics_per_fold.csv").itertuples():
-            held_out = oof[oof.model.eq(row.model) & oof.fold.eq(row.fold)]
-            self.assertAlmostEqual(row.precision, precision_score(held_out.y_true, held_out.y_pred, zero_division=0))
-            self.assertAlmostEqual(row.recall, recall_score(held_out.y_true, held_out.y_pred, zero_division=0))
-            self.assertAlmostEqual(row.roc_auc, roc_auc_score(held_out.y_true, held_out.score))
-            self.assertAlmostEqual(row.average_precision, average_precision_score(held_out.y_true, held_out.score))
-        report = read_json(output / "ml_benchmark_results.json")
-        self.assertEqual(len(report["results"]), 4)
-        for metric in ("accuracy", "balanced_accuracy", "precision", "recall", "f1", "roc_auc"):
-            self.assertIn(f"{metric}_mean", report["results"][0])
-            self.assertIn(f"{metric}_std", report["results"][0])
-        for filename in read_json(output / "training_metadata.json")["required_deliverables"]:
-            self.assertTrue((output / filename).exists(), filename)
-            if filename.endswith(".png"):
-                with Image.open(output / filename) as picture:
-                    self.assertAlmostEqual(picture.info["dpi"][0], 300, delta=1)
-        importance = pd.read_csv(output / "feature_importance.csv")
-        self.assertAlmostEqual(importance.importance_mean.sum(), 1)
-        self.assertEqual(len(importance), 6 * 26 + 5)
         visualize.plot_erp(output, output / "grand_average_erp.png")
         visualize.plot_distributions(output, self.config["visualization"])
         self.assertTrue((output / "feature_distributions.png").exists())
@@ -281,18 +236,10 @@ class PipelineTests(unittest.TestCase):
         _, lower, upper = visualize.subject_confidence_interval(evokeds[:1])
         self.assertTrue(np.isnan(lower).all() and np.isnan(upper).all())
 
-    def test_class_weights_and_rbf_svm_are_explicit(self):
-        models = train_ml.build_models(self.config)
-        self.assertEqual(models["SVM"][-1].kernel, "rbf")
-        for model in ("SVM", "RandomForest", "LogisticRegression"):
-            self.assertEqual(models[model][-1].class_weight, "balanced")
-        self.assertEqual(models["LDA"][-1].solver, "lsqr")
-        self.assertEqual(models["LDA"][-1].shrinkage, "auto")
-
     def test_rare_target_metrics_do_not_reward_majority_prediction(self):
         y = np.array([0] * 8 + [1] * 2)
         scores = np.zeros(10)
-        result = train_ml.classification_metrics(y, np.zeros(10), scores)
+        result = evaluation.classification_metrics(y, np.zeros(10), scores)
         self.assertEqual(result["accuracy"], 0.8)
         self.assertEqual(result["balanced_accuracy"], 0.5)
         for metric in ("precision", "recall", "f1"):
@@ -302,7 +249,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_insufficient_subjects_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "one-subject dry-run"):
-            train_ml.group_splits(np.ones((10, 2)), np.tile([0, 1], 5), np.repeat("sub-01", 10), 5)
+            evaluation.group_splits(np.ones((10, 2)), np.tile([0, 1], 5), np.repeat("sub-01", 10), 5)
 
 
 if __name__ == "__main__":
