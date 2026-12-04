@@ -16,7 +16,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.stats import wilcoxon
+from scipy.stats import rankdata, wilcoxon
 
 from .common import DEFAULT_CONFIG, artifact_dir, load_config, read_json, setup_logging
 from .cv import RunSpec, config_hash
@@ -27,7 +27,8 @@ from .visualize import save_figure
 LOGGER = logging.getLogger(__name__)
 
 WILCOXON_METRICS = ("f1_tuned", "balanced_accuracy_tuned", "roc_auc", "average_precision")
-WILCOXON_COLUMNS = ["run_a", "run_b", "metric", "mean_a", "mean_b", "mean_diff", "wins_b", "wins_a", "n_subjects", "p_value"]
+WILCOXON_COLUMNS = ["run_a", "run_b", "metric", "mean_a", "mean_b", "mean_diff", "wins_b", "wins_a", "n_subjects", "p_value",
+                    "median_diff", "effect_size_rb", "p_holm"]
 
 _REFERENCE_RUNS = {"E2": ["lda", "svm"], "E3": ["lda__erp_bins"], "E4a": ["lda", "svm"]}
 
@@ -93,6 +94,29 @@ def select_best(summary: pd.DataFrame, family: str) -> str:
     return str(sub.loc[sub["inner_val_ap_mean"].idxmax(), "run_id"])
 
 
+def holm(pvalues) -> list[float]:
+    """Holm step-down adjusted p-values (monotone, capped at 1); NaN entries stay NaN and are not counted."""
+    p = np.asarray(pvalues, dtype=float)
+    out = np.full(p.shape, np.nan)
+    idx = np.flatnonzero(~np.isnan(p))
+    order = idx[np.argsort(p[idx], kind="stable")]
+    m, running = len(order), 0.0
+    for rank, i in enumerate(order):
+        running = max(running, (m - rank) * p[i])
+        out[i] = min(1.0, running)
+    return out.tolist()
+
+
+def _rank_biserial(diff: np.ndarray) -> float:
+    """Matched-pairs rank-biserial correlation over non-zero differences; +1 when every difference is positive."""
+    nz = diff[diff != 0]
+    if nz.size == 0:
+        return float("nan")
+    ranks = rankdata(np.abs(nz))
+    r_plus, r_minus = ranks[nz > 0].sum(), ranks[nz < 0].sum()
+    return float((r_plus - r_minus) / (r_plus + r_minus))
+
+
 def _per_subject(root: Path, run_id: str, metric: str) -> pd.Series:
     df = pd.read_csv(Path(root) / "runs" / run_id / "metrics_per_subject.csv")
     return df.set_index("subject")[metric].astype(float)
@@ -118,6 +142,8 @@ def paired_wilcoxon(root: Path, run_a: str, run_b: str, metric: str) -> dict:
         "mean_diff": float(diff.mean()) if len(diff) else float("nan"),
         "wins_b": int((diff > 0).sum()), "wins_a": int((diff < 0).sum()),
         "n_subjects": int(len(diff)), "p_value": p_value,
+        "median_diff": float(np.median(diff)) if len(diff) else float("nan"),
+        "effect_size_rb": _rank_biserial(diff),
     }
 
 
@@ -167,7 +193,9 @@ def run(config: dict) -> None:
     if {"ML", "DL"} <= families:
         best_ml, best_dl = select_best(summary, "ML"), select_best(summary, "DL")
         LOGGER.info("Best ML: %s; best DL: %s (by inner_val_ap_mean)", best_ml, best_dl)
-        wil = pd.DataFrame([paired_wilcoxon(root, best_ml, best_dl, m) for m in WILCOXON_METRICS], columns=WILCOXON_COLUMNS)
+        wil = pd.DataFrame([paired_wilcoxon(root, best_ml, best_dl, m) for m in WILCOXON_METRICS])
+        wil["p_holm"] = holm(wil["p_value"])
+        wil = wil[WILCOXON_COLUMNS]
     else:
         LOGGER.warning("Only %s runs found; Wilcoxon needs both ML and DL, writing an empty wilcoxon.csv.", sorted(families))
         wil = pd.DataFrame(columns=WILCOXON_COLUMNS)

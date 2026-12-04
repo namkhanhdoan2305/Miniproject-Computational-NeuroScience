@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from src.common import load_config
-from src.compare import EXPERIMENT_TABLES, WILCOXON_COLUMNS, collect_runs, paired_wilcoxon, select_best
+from src.compare import EXPERIMENT_TABLES, WILCOXON_COLUMNS, collect_runs, holm, paired_wilcoxon, select_best
 from src.compare import run as compare_run
 from src.cv import RunSpec, run_cv
 from src.data import load_dataset
@@ -71,7 +71,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(r["n_subjects"], 6)
         self.assertLessEqual(r["wins_a"] + r["wins_b"], 6)
         self.assertEqual(set(r), {"run_a", "run_b", "metric", "mean_a", "mean_b", "mean_diff",
-                                  "wins_b", "wins_a", "n_subjects", "p_value"})
+                                  "wins_b", "wins_a", "n_subjects", "p_value", "median_diff", "effect_size_rb"})
 
     def test_run_writes_all_tables(self):
         compare_run(self.config)
@@ -83,6 +83,9 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(list(pd.read_csv(out / "E4a.csv").run_id), ["mlp", "lda"])
         w = pd.read_csv(out / "wilcoxon.csv")
         self.assertEqual(list(w.metric), ["f1_tuned", "balanced_accuracy_tuned", "roc_auc", "average_precision"])
+        for col in ("median_diff", "effect_size_rb", "p_holm"):
+            self.assertIn(col, w.columns)
+        self.assertTrue((w["p_holm"].dropna() >= w["p_value"].dropna()).all())
 
     def test_single_family_gives_empty_wilcoxon(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,6 +97,23 @@ class CompareTests(unittest.TestCase):
             w = pd.read_csv(Path(tmp) / "comparison" / "wilcoxon.csv")
             self.assertEqual(len(w), 0)
             self.assertEqual(list(w.columns), WILCOXON_COLUMNS)
+
+    def test_holm_known_vector(self):
+        out = holm([0.01, 0.04, 0.03, float("nan")])
+        np.testing.assert_allclose(out[:3], [0.03, 0.06, 0.06])
+        self.assertTrue(np.isnan(out[3]))
+        self.assertEqual(holm([0.9, 0.8]), [1.0, 1.0])
+
+    def test_rank_biserial_extremes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subj = list(range(6))
+            for rid, vals in (("a", [0.1] * 6), ("up", [0.2, 0.3, 0.4, 0.5, 0.6, 0.7]), ("down", [0.0, -0.1, -0.2, -0.3, -0.4, -0.5])):
+                d = Path(tmp) / "runs" / rid
+                d.mkdir(parents=True)
+                pd.DataFrame({"subject": subj, "f1_tuned": vals}).to_csv(d / "metrics_per_subject.csv", index=False)
+            self.assertEqual(paired_wilcoxon(Path(tmp), "a", "up", "f1_tuned")["effect_size_rb"], 1.0)
+            self.assertEqual(paired_wilcoxon(Path(tmp), "a", "down", "f1_tuned")["effect_size_rb"], -1.0)
+            self.assertAlmostEqual(paired_wilcoxon(Path(tmp), "a", "up", "f1_tuned")["median_diff"], 0.35)
 
     def test_experiment_tables_reference_runs(self):
         self.assertIn("lda", EXPERIMENT_TABLES["E2"])
