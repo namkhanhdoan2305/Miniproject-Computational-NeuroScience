@@ -98,8 +98,8 @@ class XdawnRiemannClassifier(BaseEstimator, ClassifierMixin):
 
     def _augmented_covs(self, x):
         # Stack projected Target template, Standard template, and single-trial xDAWN projection.
-        # Scale trials to µV-range for well-conditioned covariances.
-        x_scaled = np.asarray(x, dtype=np.float64) * 1e6
+        # Input epochs are already in µV (load_dataset), so no extra scaling is needed.
+        x_scaled = np.asarray(x, dtype=np.float64)
         n_trials = len(x_scaled)
         covs = np.empty((n_trials, self._cov_dim, self._cov_dim), dtype=np.float64)
         templates = self.templates_  # (2 * k, T)
@@ -111,7 +111,7 @@ class XdawnRiemannClassifier(BaseEstimator, ClassifierMixin):
         return covs
 
     def fit(self, x, y):
-        x_scaled = np.asarray(x, dtype=np.float64) * 1e6
+        x_scaled = np.asarray(x, dtype=np.float64)  # already µV
         y = np.asarray(y, dtype=int)
         self.classes_ = np.array([0, 1], dtype=int)
         n_channels = x_scaled.shape[1]

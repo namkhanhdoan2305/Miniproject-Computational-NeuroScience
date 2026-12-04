@@ -17,6 +17,7 @@ import pandas as pd
 from ..common import LOGGER, artifact_dir, read_json, write_json
 from ..evaluation import classification_metrics
 from ..mapping import compute_group_erps
+from ..xai_metrics import amplitude_unit
 from ..visualize import save_figure
 from ..xai_metrics import alignment_metrics, json_safe, top_channels
 from .estimator import TorchEstimator, _predict_probs, _require_torch, resolve_device
@@ -124,7 +125,7 @@ def _faithfulness_test(model, x_array: np.ndarray, y_true: np.ndarray, attr_map:
 
 def explain_dl_folds(folds, times_s: np.ndarray, channels, reference: np.ndarray, out_dir: Path,
                      model_name: str, p300=(0.3, 0.6), seed: int = 42, batch_size: int = 128,
-                     device="cpu", ig_steps: int = 32) -> dict:
+                     device="cpu", ig_steps: int = 32, unit: str = "µV") -> dict:
     """Explain fold models on their outer-test trials and write maps, curves and figures to out_dir.
 
     `folds` yields (fold, model, x_test_normalised, y_test). Returns a summary with keys
@@ -189,9 +190,9 @@ def explain_dl_folds(folds, times_s: np.ndarray, channels, reference: np.ndarray
     fig.colorbar(im0, ax=axes[0], pad=0.02)
     im1 = axes[1].imshow(reference, aspect="auto", origin="lower", cmap="viridis", extent=extent)
     axes[1].axvspan(p300_lo, p300_hi, color="white", alpha=0.14)
-    axes[1].set(xlabel="Time (ms)", title="Grand-Average |Target − Standard| ERP (µV)\n"
+    axes[1].set(xlabel="Time (ms)", title=f"Grand-Average |Target − Standard| ERP ({unit})\n"
                 f"Spearman r={alignment['spearman_r']:.3f}, Cosine={alignment['cosine']:.3f}")
-    fig.colorbar(im1, ax=axes[1], pad=0.02)
+    fig.colorbar(im1, ax=axes[1], pad=0.02).set_label(unit)
     fig.suptitle(f"Neurophysiological Alignment: {model_name} (RQ3)", fontsize=12)
     fig.tight_layout(rect=[0, 0, 1, 0.95])
     save_figure(fig, out_dir / "xai_attribution_map.png")
@@ -281,5 +282,5 @@ def explain_dl_run(config: dict, run_dir: Path, run_info: dict, ds, splits, devi
     return explain_dl_folds(
         folds(), ds.times, ds.channels, diff, run_dir / "xai", run_info.get("model_name", run_info["model"]),
         p300=tuple(config["features"]["p300_window"]), seed=int(config["seed"]), batch_size=batch_size,
-        device=torch_device,
+        device=torch_device, unit=amplitude_unit(run_info.get("align")),
     )

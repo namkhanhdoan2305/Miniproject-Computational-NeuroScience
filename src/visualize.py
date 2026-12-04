@@ -1,9 +1,8 @@
-"""Shared figure helpers: ERP, feature distributions, ROC/PR and confusion drawing."""
+"""Shared figure helpers: figure saving, grand-average ERP and feature distributions."""
 
 from __future__ import annotations
 
 from pathlib import Path
-import shutil
 
 if __package__ in (None, ""):
     import sys
@@ -16,7 +15,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy.stats import t as student_t
-from sklearn.metrics import precision_recall_curve, roc_curve
 
 try:
     from .common import LOGGER, load_epochs
@@ -125,53 +123,3 @@ def plot_distributions(directory, settings):
     fig.suptitle("Feature distributions | one point per subject and condition; descriptive only", fontsize=11)
     fig.tight_layout()
     save_figure(fig, Path(directory) / "feature_distributions.png")
-
-
-def plot_roc_pr(directory, summary, folds, oof):
-    grid = np.linspace(0, 1, 301)
-    roc_data, pr_data = {"fpr": grid}, {"recall": grid}
-    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.7))
-    for color, row in zip(COLORS, summary.itertuples(index=False)):
-        roc_curves, pr_curves = [], []
-        for _, table in oof[oof.model.eq(row.model)].groupby("fold"):
-            fpr, tpr, _ = roc_curve(table.y_true, table.score)
-            precision, recall, _ = precision_recall_curve(table.y_true, table.score)
-            roc_curves.append(np.interp(grid, fpr, tpr))
-            # Interpolate fold curves only for display. AP is calculated on the
-            # original precision/recall steps, independently within each fold.
-            pr_curves.append(np.interp(grid, recall[::-1], precision[::-1]))
-        for ax, curves, store in [(axes[0], roc_curves, roc_data), (axes[1], pr_curves, pr_data)]:
-            mean = np.mean(curves, axis=0)
-            std = np.std(curves, axis=0, ddof=1)
-            store[f"{row.model}_mean"], store[f"{row.model}_std"] = mean, std
-            label = (f"{row.model}: AUC {row.roc_auc_mean:.3f} ± {row.roc_auc_std:.3f}" if ax is axes[0]
-                     else f"{row.model}: AP {row.average_precision_mean:.3f} ± {row.average_precision_std:.3f}")
-            ax.plot(grid, mean, color=color, label=label, linewidth=1.6)
-            ax.fill_between(grid, np.maximum(0, mean - std), np.minimum(1, mean + std), color=color, alpha=0.10)
-    axes[0].plot([0, 1], [0, 1], "k--", linewidth=0.8, label="Chance")
-    prevalence = float(folds.groupby("fold").target_prevalence.first().mean())
-    axes[1].axhline(prevalence, color="black", linestyle="--", linewidth=0.8,
-                   label=f"Mean fold target prevalence: {prevalence:.3f}")
-    axes[0].set(xlabel="False positive rate", ylabel="True positive rate", title="ROC: mean held-out fold curves")
-    axes[1].set(xlabel="Recall (target)", ylabel="Precision (target)", title="Precision–recall: mean held-out fold curves")
-    for ax in axes:
-        ax.set(xlim=(0, 1), ylim=(0, 1.03))
-        ax.legend(fontsize=7.5, loc="lower right" if ax is axes[0] else "lower left")
-        ax.spines[["top", "right"]].set_visible(False)
-    fig.suptitle("Subject-wise cross-validation | shaded ±1 fold SD; scores are not pooled across fold scales", fontsize=10)
-    fig.tight_layout()
-    save_figure(fig, Path(directory) / "fig2_roc_and_pr_curves.png")
-    pd.DataFrame(roc_data).to_csv(Path(directory) / "roc_curves.csv", index=False)
-    pd.DataFrame(pr_data).to_csv(Path(directory) / "pr_curves.csv", index=False)
-    shutil.copyfile(Path(directory) / "fig2_roc_and_pr_curves.png", Path(directory) / "roc_curves.png")
-
-
-def draw_confusion(ax, matrix, name):
-    percentages = matrix / matrix.sum(axis=1, keepdims=True)
-    ax.imshow(percentages, vmin=0, vmax=1, cmap="Blues")
-    for i in range(2):
-        for j in range(2):
-            ax.text(j, i, f"{matrix[i, j]:,}\n({percentages[i, j]:.1%})", ha="center", va="center",
-                    color="white" if percentages[i, j] > 0.55 else "black", fontsize=11)
-    ax.set(xticks=[0, 1], yticks=[0, 1], xticklabels=["Standard", "Target"],
-           yticklabels=["Standard", "Target"], xlabel="Predicted class", ylabel="True class", title=name)

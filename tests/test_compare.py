@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,8 @@ from src.common import load_config
 from src.compare import EXPERIMENT_TABLES, WILCOXON_COLUMNS, collect_runs, paired_wilcoxon, select_best
 from src.compare import run as compare_run
 from src.cv import RunSpec, run_cv
-from tests.synthetic import make_dataset
+from src.data import load_dataset
+from tests.synthetic import make_dataset, write_artifacts
 
 
 class CompareTests(unittest.TestCase):
@@ -21,7 +23,8 @@ class CompareTests(unittest.TestCase):
         cls.config["paths"]["artifacts"] = str(cls.root)
         cls.config["training"]["cv_folds"] = 3
         cls.config["deep_learning"]["max_epochs"] = 2
-        ds = make_dataset()
+        write_artifacts(make_dataset(), cls.root)
+        ds = load_dataset(cls.config)  # collect_runs hashes against the on-disk dataset
         for spec in (RunSpec("lda"), RunSpec("mlp")):
             run_cv(cls.config, ds, spec, device="cpu")
 
@@ -32,15 +35,36 @@ class CompareTests(unittest.TestCase):
     def test_collect_runs_only_finished_sorted_and_normalised(self):
         (self.root / "runs" / "unfinished").mkdir()
         self.addCleanup((self.root / "runs" / "unfinished").rmdir)
-        s = collect_runs(self.root)
+        s = collect_runs(self.root, self.config)
         self.assertEqual(list(s.run_id), ["lda", "mlp"])
         self.assertTrue(all(a == "" for a in s["align"]))
 
     def test_best_is_selected_by_inner_validation_not_test(self):
-        s = collect_runs(self.root)
+        s = collect_runs(self.root, self.config)
         s.loc[s.run_id == "lda", "f1_tuned_mean"] = 0.0
         s.loc[s.run_id == "lda", "inner_val_ap_mean"] = 1.0
         self.assertEqual(select_best(s, "ML"), "lda")
+
+    def test_stale_run_is_flagged_excluded_and_warned(self):
+        done = self.root / "runs" / "mlp" / "done.json"
+        original = done.read_text()
+        self.addCleanup(done.write_text, original)
+        info = json.loads(original)
+        info["config_hash"] = "tampered"
+        done.write_text(json.dumps(info))
+        s = collect_runs(self.root, self.config)
+        self.assertEqual(dict(zip(s.run_id, s.stale)), {"lda": False, "mlp": True})
+        self.assertTrue(s.in_catalogue.all())
+        s.loc[s.run_id == "mlp", "inner_val_ap_mean"] = 2.0
+        with self.assertRaises(ValueError):
+            select_best(s, "DL")
+        with self.assertLogs("src.compare", level="WARNING") as logs:
+            compare_run(self.config)
+        self.assertTrue(any("mlp" in m for m in logs.output))
+        out = self.root / "comparison"
+        self.assertEqual(len(pd.read_csv(out / "summary.csv")), 2)
+        self.assertFalse((out / "E4a.csv").exists() and "mlp" in set(pd.read_csv(out / "E4a.csv").run_id))
+        self.assertEqual(len(pd.read_csv(out / "wilcoxon.csv")), 0)
 
     def test_wilcoxon_uses_paired_subjects(self):
         r = paired_wilcoxon(self.root, "lda", "mlp", "f1_tuned")
@@ -63,7 +87,8 @@ class CompareTests(unittest.TestCase):
     def test_single_family_gives_empty_wilcoxon(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = {**self.config, "paths": {**self.config["paths"], "artifacts": tmp}}
-            run_cv(cfg, make_dataset(), RunSpec("lda"), device="cpu")
+            write_artifacts(make_dataset(), Path(tmp))
+            run_cv(cfg, load_dataset(cfg), RunSpec("lda"), device="cpu")
             with self.assertLogs("src.compare", level="WARNING"):
                 compare_run(cfg)
             w = pd.read_csv(Path(tmp) / "comparison" / "wilcoxon.csv")

@@ -107,9 +107,9 @@ def show_experiment(artifacts, name):
 
 
 def explain_run_ids(artifacts, default=("lda__erp_bins", "eegnet")):
-    """Run ids for E6: ``lda__erp_bins`` plus the best DL run (highest inner_val_ap_mean).
+    """Run ids for E6: ``lda__erp_bins`` plus the best E4b run (highest inner_val_ap_mean; never the MLP).
 
-    Only runs with a done.json are returned; falls back to ``default`` when no DL run can be selected.
+    Only runs with a done.json are returned; falls back to ``default`` when no E4b run can be selected.
     """
     root = Path(artifacts)
     ids = [default[0]]
@@ -117,8 +117,10 @@ def explain_run_ids(artifacts, default=("lda__erp_bins", "eegnet")):
     best = default[1]
     if summary.exists():
         from .compare import select_best
+        from .experiments import EXPERIMENTS
+        table = pd.read_csv(summary)
         try:
-            best = select_best(pd.read_csv(summary), "DL")
+            best = select_best(table[table["run_id"].isin([r.run_id for r in EXPERIMENTS["E4b"]])], "DL")
         except (ValueError, KeyError):
             pass
     ids.append(best)
@@ -146,7 +148,7 @@ def show_dataset_summary(artifacts):
           f"Standard: {len(y) - n_target}\nTarget: {n_target} ({n_target / max(len(y), 1):.1%})\n"
           f"Channels: {len(channels)}\nSampling rate: {meta.get('sfreq', 'n/a')} Hz\n"
           f"Epoch array shape: {tuple(meta.get('shape', []))}")
-    _figures(root, ["dataset_overview.png", "processed_trial_examples.png", "erp_sub01_check.png"])
+    _figures(root, ["dataset_overview.png", "processed_trial_examples.png", "grand_average_erp.png", "erp_sub01_check.png"])
     qc = sorted(root.glob("qc/*/*.png")) + sorted(root.glob("qc/*/*/*.png"))
     if qc:
         from IPython.display import Image, Markdown, display

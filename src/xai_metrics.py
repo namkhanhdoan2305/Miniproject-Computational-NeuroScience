@@ -51,3 +51,8 @@ def json_safe(value):
     if isinstance(value, float) and not np.isfinite(value):
         return None
     return value
+
+
+def amplitude_unit(align) -> str:
+    """Axis/colorbar unit: EA-whitened epochs are no longer in physical units."""
+    return "a.u. (EA-whitened)" if align == "ea" else "µV"

@@ -18,8 +18,10 @@ import numpy as np
 import pandas as pd
 from scipy.stats import wilcoxon
 
-from .common import DEFAULT_CONFIG, artifact_dir, load_config, setup_logging
-from .experiments import EXPERIMENTS
+from .common import DEFAULT_CONFIG, artifact_dir, load_config, read_json, setup_logging
+from .cv import RunSpec, config_hash
+from .data import load_dataset
+from .experiments import ALL_RUNS, EXPERIMENTS
 from .visualize import save_figure
 
 LOGGER = logging.getLogger(__name__)
@@ -42,13 +44,29 @@ def _table_run_ids() -> dict[str, list[str]]:
 EXPERIMENT_TABLES: dict[str, list[str]] = _table_run_ids()
 
 
-def collect_runs(root: Path) -> pd.DataFrame:
-    """Concatenate the metrics.csv summary row of every finished run (done.json present), sorted by run_id."""
+def collect_runs(root: Path, config: dict | None = None) -> pd.DataFrame:
+    """Concatenate the metrics.csv summary row of every finished run (done.json present), sorted by run_id.
+
+    Adds ``in_catalogue`` (run_id is in the experiment catalogue) and ``stale`` (the run's recorded config hash
+    differs from the hash recomputed from the current config and dataset; needs ``config``, else False).
+    """
+    root = Path(root)
+    ds = load_dataset(config) if config is not None else None
+    catalogue = {s.run_id for s in ALL_RUNS}
     rows = []
-    for done in sorted(Path(root).glob("runs/*/done.json")):
+    for done in sorted(root.glob("runs/*/done.json")):
         metrics = done.parent / "metrics.csv"
-        if metrics.exists():
-            rows.append(pd.read_csv(metrics))
+        if not metrics.exists():
+            continue
+        row = pd.read_csv(metrics)
+        row["in_catalogue"] = done.parent.name in catalogue
+        stale = False
+        if ds is not None:
+            info = read_json(done.parent / "run.json")
+            spec = RunSpec(info["model"], info.get("input"), info.get("align"))
+            stale = config_hash(config, spec, ds) != read_json(done).get("config_hash")
+        row["stale"] = stale
+        rows.append(row)
     if not rows:
         return pd.DataFrame()
     df = pd.concat(rows, ignore_index=True)
@@ -56,8 +74,19 @@ def collect_runs(root: Path) -> pd.DataFrame:
     return df.sort_values("run_id").reset_index(drop=True)
 
 
+def _usable(summary: pd.DataFrame) -> pd.DataFrame:
+    """Rows that are catalogue runs and not stale (no-op when the flag columns are absent)."""
+    keep = pd.Series(True, index=summary.index)
+    if "stale" in summary:
+        keep &= ~summary["stale"].astype(bool)
+    if "in_catalogue" in summary:
+        keep &= summary["in_catalogue"].astype(bool)
+    return summary[keep]
+
+
 def select_best(summary: pd.DataFrame, family: str) -> str:
-    """run_id of the family's run with the highest inner-validation AP (never a test metric)."""
+    """run_id of the family's usable run with the highest inner-validation AP (never a test metric)."""
+    summary = _usable(summary)
     sub = summary[summary["family"] == family].dropna(subset=["inner_val_ap_mean"])
     if sub.empty:
         raise ValueError(f"No finished {family} run with inner_val_ap_mean.")
@@ -111,10 +140,19 @@ def run(config: dict) -> None:
     root = artifact_dir(config)
     out = root / "comparison"
     out.mkdir(parents=True, exist_ok=True)
-    summary = collect_runs(root)
-    if summary.empty:
+    all_runs = collect_runs(root, config)
+    if all_runs.empty:
         raise ValueError(f"No finished runs under {root / 'runs'}.")
-    summary.to_csv(out / "summary.csv", index=False)
+    all_runs.to_csv(out / "summary.csv", index=False)
+    stale = all_runs.loc[all_runs["stale"], "run_id"].tolist()
+    if stale:
+        LOGGER.warning("Excluding stale runs (config or dataset changed since they ran; re-run them): %s", stale)
+    extra = all_runs.loc[~all_runs["in_catalogue"], "run_id"].tolist()
+    if extra:
+        LOGGER.warning("Excluding runs outside the experiment catalogue: %s", extra)
+    summary = _usable(all_runs)
+    if summary.empty:
+        raise ValueError("No usable (non-stale, catalogue) runs to compare.")
 
     tables = {}
     for name, ids in EXPERIMENT_TABLES.items():

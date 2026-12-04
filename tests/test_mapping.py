@@ -1,7 +1,11 @@
+import tempfile
 import unittest
+from pathlib import Path
 
+from src.common import load_config
 from src.mapping import cluster_test
-from tests.synthetic import make_dataset
+from src.mapping import run as mapping_run
+from tests.synthetic import make_dataset, write_artifacts
 
 
 class MappingTests(unittest.TestCase):
@@ -13,6 +17,19 @@ class MappingTests(unittest.TestCase):
         self.assertIn("Pz", sig.iloc[0].channels)
         self.assertLess(sig.iloc[0].t_start_ms, 400)
         self.assertGreater(sig.iloc[0].t_end_ms, 400)
+
+    def test_run_writes_mapping_and_descriptive_figures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_artifacts(make_dataset(), root)
+            config = load_config()
+            config["paths"]["artifacts"] = str(root)
+            config["mapping"]["cluster_permutations"] = 20
+            config["visualization"] = {"channels": ["Fz"], "distribution_features": ["p300_mean_uv", "spectral_entropy"]}
+            mapping_run(config)
+            for name in ("dataset_overview.png", "processed_trial_examples.png", "grand_average_erp.png",
+                         "feature_distributions.png", "mapping/group_topography.png", "mapping/cluster_test.png"):
+                self.assertTrue((root / name).exists(), name)
 
 
 if __name__ == "__main__":

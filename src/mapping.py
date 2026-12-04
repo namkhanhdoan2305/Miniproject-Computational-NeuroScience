@@ -17,7 +17,8 @@ import numpy as np
 import pandas as pd
 
 from .common import DEFAULT_CONFIG, LOGGER, artifact_dir, load_config, load_epochs, setup_logging, write_json
-from .visualize import save_figure
+from .data_overview import export_data_overview
+from .visualize import plot_distributions, plot_erp, save_figure
 
 
 def compute_group_erps(x, y, groups):
@@ -188,6 +189,19 @@ def run(config):
         fig.suptitle("Significant Target − Standard clusters (mean µV over cluster span)", fontsize=10)
     fig.tight_layout()
     save_figure(fig, out_dir / "cluster_test.png")
+
+    # 4. Descriptive dataset/ERP/feature figures written to the artifacts root (shown by the notebook).
+    p300 = tuple(config["features"]["p300_window"])
+    export_data_overview(root, p300)
+    viz = config["visualization"]
+    plot_erp(root, root / "grand_average_erp.png", viz["channels"], p300)
+    if (root / "features.npy").exists():
+        try:
+            plot_distributions(root, viz)
+        except ValueError as exc:  # descriptive figure only; do not abort the mapping
+            LOGGER.warning("Skipping feature_distributions.png: %s", exc)
+    else:
+        LOGGER.warning("No features.npy under %s; skipping feature_distributions.png.", root)
 
     pd.DataFrame(rows_summary).to_csv(out_dir / "group_topography_summary.csv", index=False)
     write_json(out_dir / "mapping_metadata.json", {

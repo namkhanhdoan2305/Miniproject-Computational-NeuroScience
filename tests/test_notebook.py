@@ -107,15 +107,15 @@ class NotebookTests(unittest.TestCase):
         self.assertIn("No QC figures", out)
         self.assertIsNone(re.search(VIET, out, re.I))
 
-    def test_explain_run_ids_picks_best_dl_with_done(self):
+    def test_explain_run_ids_picks_best_e4b_run_never_mlp(self):
         for r in ("lda__erp_bins", "eegnet", "mlp", "svm"):
             (self.root / "runs" / r).mkdir(parents=True)
             (self.root / "runs" / r / "done.json").write_text("{}")
         (self.root / "comparison").mkdir()
         pd.DataFrame({"run_id": ["svm", "eegnet", "mlp"], "family": ["ML", "DL", "DL"],
                       "inner_val_ap_mean": [.9, .5, .7]}).to_csv(self.root / "comparison" / "summary.csv", index=False)
-        self.assertEqual(explain_run_ids(self.root), ["lda__erp_bins", "mlp"])
-        (self.root / "runs" / "mlp" / "done.json").unlink()
+        self.assertEqual(explain_run_ids(self.root), ["lda__erp_bins", "eegnet"])
+        (self.root / "runs" / "eegnet" / "done.json").unlink()
         self.assertEqual(explain_run_ids(self.root), ["lda__erp_bins"])
 
 

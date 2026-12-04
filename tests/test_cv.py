@@ -60,6 +60,17 @@ class CVTests(unittest.TestCase):
         run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
         self.assertNotEqual(stamp, (self.root / "runs/lda/done.json").stat().st_mtime_ns)
 
+    def test_resume_reruns_when_preprocessing_changes_but_not_runtime_keys(self):
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        stamp = (self.root / "runs/lda/done.json").stat().st_mtime_ns
+        self.config["training"]["n_jobs"] = 7
+        self.config["training"]["save_fold_models"] = not self.config["training"].get("save_fold_models", True)
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        self.assertEqual(stamp, (self.root / "runs/lda/done.json").stat().st_mtime_ns)
+        self.config["preprocessing"]["l_freq"] = 1.0
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        self.assertNotEqual(stamp, (self.root / "runs/lda/done.json").stat().st_mtime_ns)
+
     def test_resume_reruns_when_dataset_changes(self):
         run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
         stamp = (self.root / "runs/lda/done.json").stat().st_mtime_ns

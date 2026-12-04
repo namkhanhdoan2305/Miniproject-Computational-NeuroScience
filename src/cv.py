@@ -90,15 +90,20 @@ def _dataset_fingerprint(ds: Dataset) -> dict:
     return {"n_trials": int(len(ds.y)), "epochs_shape": list(ds.epochs.shape), "y_groups_sha256": digest.hexdigest()}
 
 
+RUNTIME_TRAINING_KEYS = ("n_jobs", "device", "save_fold_models", "diagnostics")  # do not affect results
+
+
 def config_hash(config: dict, spec: RunSpec, ds: Dataset) -> str:
     """Fingerprint of the run spec, relevant config, the dataset signature and the saved split manifest."""
+    training = {k: v for k, v in config["training"].items() if k not in RUNTIME_TRAINING_KEYS}
     payload = {
         "spec": asdict(spec),
         "input": spec.resolved_input(),
         "dataset": _dataset_fingerprint(ds),
-        "training": config["training"],
+        "training": training,
         "val_fraction": config["deep_learning"]["val_fraction"],  # inner split rule used by every family
-        "window": config["features"]["window"],
+        "preprocessing": {k: v for k, v in (config.get("preprocessing") or {}).items() if k != "n_jobs"},
+        "features": config.get("features"),
         "seed": config["seed"],
     }
     if get_spec(spec.model).family == "DL":

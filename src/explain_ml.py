@@ -13,7 +13,7 @@ from .common import LOGGER
 from .data import build_input
 from .mapping import compute_group_erps
 from .visualize import save_figure
-from .xai_metrics import alignment_metrics, top_channels
+from .xai_metrics import alignment_metrics, amplitude_unit, top_channels
 
 BIN_MS = 50.0  # erp_bins default bin width
 
@@ -59,6 +59,7 @@ def explain_erp_run(config: dict, run_dir: Path, run_info: dict, ds) -> dict:
     centers_ms = centers_s * 1000.0
     half = BIN_MS / 2.0
     extent = [centers_ms[0] - half, centers_ms[-1] + half, -0.5, n_ch - 0.5]
+    unit = amplitude_unit(run_info.get("align"))
     vlim = float(np.abs(pattern).max()) or 1.0
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), sharey=True)
     im0 = axes[0].imshow(pattern, aspect="auto", origin="lower", cmap="RdBu_r", vmin=-vlim, vmax=vlim, extent=extent)
@@ -66,12 +67,12 @@ def explain_erp_run(config: dict, run_dir: Path, run_info: dict, ds) -> dict:
     axes[0].set_yticks(np.arange(n_ch))
     axes[0].set_yticklabels(ds.channels, fontsize=8)
     title = run_info.get("model_name", run_info["model"])
-    axes[0].set(xlabel="Time (ms)", ylabel="EEG Channel", title=f"{title} | Haufe activation pattern (µV per score)")
-    fig.colorbar(im0, ax=axes[0], pad=0.02)
+    axes[0].set(xlabel="Time (ms)", ylabel="EEG Channel", title=f"{title} | Haufe activation pattern ({unit} per score)")
+    fig.colorbar(im0, ax=axes[0], pad=0.02).set_label(f"{unit} per score")
     im1 = axes[1].imshow(reference, aspect="auto", origin="lower", cmap="viridis", extent=extent)
-    axes[1].set(xlabel="Time (ms)", title="Binned |Target − Standard| ERP (µV)\n"
+    axes[1].set(xlabel="Time (ms)", title=f"Binned |Target − Standard| ERP ({unit})\n"
                 f"Spearman r={alignment['spearman_r']:.3f}, Cosine={alignment['cosine']:.3f}")
-    fig.colorbar(im1, ax=axes[1], pad=0.02)
+    fig.colorbar(im1, ax=axes[1], pad=0.02).set_label(unit)
     fig.tight_layout()
     save_figure(fig, out_dir / "xai_attribution_map.png")
 
