@@ -53,6 +53,21 @@ class CVTests(unittest.TestCase):
         run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
         self.assertNotEqual(stamp, (self.root / "runs/lda/done.json").stat().st_mtime_ns)
 
+    def test_resume_reruns_when_val_fraction_changes_for_ml(self):
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        stamp = (self.root / "runs/lda/done.json").stat().st_mtime_ns
+        self.config["deep_learning"]["val_fraction"] = 0.4
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        self.assertNotEqual(stamp, (self.root / "runs/lda/done.json").stat().st_mtime_ns)
+
+    def test_resume_reruns_when_dataset_changes(self):
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        stamp = (self.root / "runs/lda/done.json").stat().st_mtime_ns
+        y = self.ds.y.copy()
+        y[0] = 1 - y[0]
+        run_cv(self.config, dataclasses.replace(self.ds, y=y), RunSpec("lda"), device="cpu")
+        self.assertNotEqual(stamp, (self.root / "runs/lda/done.json").stat().st_mtime_ns)
+
     def test_dl_run_saves_fold_models_and_history(self):
         run_cv(self.config, self.ds, RunSpec("eegnet", align="ea"), device="cpu")
         run = self.root / "runs" / "eegnet__ea"

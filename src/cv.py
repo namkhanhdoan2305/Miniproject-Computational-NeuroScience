@@ -6,6 +6,7 @@ the outer-test subjects with the same fitted model at both the default and the t
 """
 from __future__ import annotations
 
+import hashlib
 import shutil
 import time
 from dataclasses import asdict, dataclass
@@ -82,12 +83,21 @@ def load_or_create_splits(config: dict, ds: Dataset) -> list[tuple[np.ndarray, n
     return splits
 
 
-def config_hash(config: dict, spec: RunSpec) -> str:
-    """Fingerprint of the run spec, relevant config sections and the saved split manifest."""
+def _dataset_fingerprint(ds: Dataset) -> dict:
+    """Cheap dataset signature: sizes plus a hash of labels and subject ids."""
+    digest = hashlib.sha256(np.ascontiguousarray(np.asarray(ds.y, dtype=np.int64)).tobytes())
+    digest.update("\x1f".join(map(str, ds.groups)).encode())
+    return {"n_trials": int(len(ds.y)), "epochs_shape": list(ds.epochs.shape), "y_groups_sha256": digest.hexdigest()}
+
+
+def config_hash(config: dict, spec: RunSpec, ds: Dataset) -> str:
+    """Fingerprint of the run spec, relevant config, the dataset signature and the saved split manifest."""
     payload = {
         "spec": asdict(spec),
         "input": spec.resolved_input(),
+        "dataset": _dataset_fingerprint(ds),
         "training": config["training"],
+        "val_fraction": config["deep_learning"]["val_fraction"],  # inner split rule used by every family
         "window": config["features"]["window"],
         "seed": config["seed"],
     }
@@ -165,7 +175,7 @@ def run_cv(config: dict, ds: Dataset, spec: RunSpec, device: str = "auto", overw
     spec.validate()
     model = get_spec(spec.model)
     splits = load_or_create_splits(config, ds)
-    digest = config_hash(config, spec)
+    digest = config_hash(config, spec, ds)
     run_dir = artifact_dir(config) / "runs" / spec.run_id
     done_path = run_dir / "done.json"
     if not overwrite and done_path.exists() and read_json(done_path).get("config_hash") == digest:
