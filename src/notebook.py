@@ -3,8 +3,11 @@ from pathlib import Path
 import subprocess
 import sys
 
+import os
+
 import numpy as np
 import pandas as pd
+from IPython.display import HTML, Image, Markdown, display
 
 from .common import load_epochs, read_json
 
@@ -259,3 +262,107 @@ def show_comparison(artifacts="artifacts"):
     _text(f"Accuracy của bộ dự đoán luôn chọn lớp đa số là **{report['majority_accuracy_baseline']:.3f}**. "
           "Vì vậy, accuracy được đọc cùng F1, recall và AP của target. Các chênh lệch trên là mô tả thực nghiệm; "
           "chưa có kiểm định để kết luận một thuật toán vượt trội trong quần thể.")
+
+
+# ---------------------------------------------------------------------------
+# Helpers for notebooks/main.ipynb (unified runs under artifacts/runs and artifacts/comparison)
+# ---------------------------------------------------------------------------
+EXPERIMENT_COLUMNS = ["run_id", "f1_mean", "f1_tuned_mean", "balanced_accuracy_tuned_mean",
+                      "roc_auc_mean", "average_precision_mean", "inner_val_ap_mean"]
+
+
+def _git(*arguments, cwd=None):
+    subprocess.run(["git", *arguments], check=True, cwd=cwd)
+
+
+def setup_environment(repo_url, ref="main"):
+    """Return (repo_dir, artifacts_dir, raw_dir) for Colab, Kaggle or a local checkout.
+
+    On Colab/Kaggle the repo is cloned when absent and pinned to ``ref`` (branch, tag or commit); it is never pulled.
+    """
+    in_colab = "google.colab" in sys.modules
+    in_kaggle = Path("/kaggle/working").exists()
+    name = repo_url.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
+    if in_colab:
+        from google.colab import drive
+        drive.mount("/content/drive")
+        repo = Path("/content") / name
+        artifacts, raw = Path("/content/drive/MyDrive/oddball_artifacts"), Path("/content/temp_raw")
+    elif in_kaggle:
+        repo = Path("/kaggle/working") / name
+        artifacts, raw = Path("/kaggle/working/oddball_artifacts"), Path("/kaggle/temp/temp_raw")
+    else:
+        repo = Path.cwd()
+        artifacts, raw = repo / "artifacts", repo / "temp_raw"
+    if in_colab or in_kaggle:
+        if not repo.exists():
+            _git("clone", repo_url, str(repo))
+        else:
+            _git("fetch", "--all", "--tags", cwd=repo)
+        _git("checkout", ref, cwd=repo)
+        os.chdir(repo)
+    artifacts.mkdir(parents=True, exist_ok=True)
+    print(f"Repo: {repo}\nArtifacts: {artifacts}\nRaw: {raw}")
+    return repo, artifacts, raw
+
+
+def run_module(module, *args, artifacts):
+    """Run ``python -m <module> --artifacts <artifacts> *args``, streaming output; raise on failure."""
+    command = [sys.executable, "-m", module, "--artifacts", str(artifacts), *map(str, args)]
+    print(">>>", " ".join(command), flush=True)
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    for line in process.stdout:
+        print(line, end="", flush=True)
+    code = process.wait()
+    if code != 0:
+        raise subprocess.CalledProcessError(code, command)
+
+
+def _tuned_first(frame):
+    """Order columns so each default metric sits next to its _tuned counterpart."""
+    ordered = []
+    for column in frame.columns:
+        if column in ordered:
+            continue
+        ordered.append(column)
+        tuned = column.replace("_mean", "_tuned_mean") if column.endswith("_mean") else column + "_tuned"
+        if tuned in frame.columns and tuned not in ordered:
+            ordered.append(tuned)
+    return frame[ordered]
+
+
+def show_run(artifacts, run_id):
+    """Display summary and per-fold tables (default and _tuned side by side) plus figures of one run."""
+    run = Path(artifacts) / "runs" / run_id
+    display(Markdown(f"### Run `{run_id}`"))
+    for filename, title in [("metrics.csv", "Summary"), ("metrics_per_fold.csv", "Per fold")]:
+        path = run / filename
+        if path.exists():
+            display(Markdown(f"**{title}**"))
+            display(_tuned_first(pd.read_csv(path)).round(4))
+        else:
+            print("Missing:", path)
+    for figure in sorted(run.glob("*.png")) + sorted((run / "xai").glob("*.png")):
+        display(Markdown(f"`{figure.relative_to(run)}`"))
+        display(Image(filename=str(figure)))
+
+
+def show_experiment(artifacts, name):
+    """Display the comparison table comparison/<name>.csv with default and tuned columns."""
+    path = Path(artifacts) / "comparison" / f"{name}.csv"
+    if not path.exists():
+        print("Missing:", path)
+        return
+    frame = pd.read_csv(path)
+    display(Markdown(f"### {name}"))
+    display(frame[[c for c in EXPERIMENT_COLUMNS if c in frame.columns]].round(4))
+
+
+def explain_run_ids(artifacts, default=("lda__erp_bins", "eegnet")):
+    """Run ids for E6: the ML/DL winners in comparison/wilcoxon.csv when available, else the defaults."""
+    path = Path(artifacts) / "comparison" / "wilcoxon.csv"
+    if path.exists():
+        frame = pd.read_csv(path)
+        if len(frame) and {"run_a", "run_b"} <= set(frame.columns):
+            return [str(frame["run_a"].iloc[0]), str(frame["run_b"].iloc[0])]
+    return list(default)
