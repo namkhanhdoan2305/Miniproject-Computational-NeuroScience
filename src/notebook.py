@@ -103,9 +103,52 @@ def show_run(artifacts, run_id):
             display(_tuned_first(pd.read_csv(path)).round(4))
         else:
             print("Missing:", path)
-    for figure in sorted(run.glob("*.png")) + sorted((run / "xai").glob("*.png")):
+    figures = sorted(run.glob("*.png")) + sorted((run / "figures").glob("*.png")) + sorted((run / "xai").glob("*.png"))
+    for figure in figures:
         display(Markdown(f"`{figure.relative_to(run)}`"))
         display(Image(filename=str(figure)))
+
+
+ALGORITHM_COLUMNS = ["run_id", "input", "align", "n_seeds", "inner_val_ap_select_mean", "roc_auc_mean",
+                     "average_precision_mean", "balanced_accuracy_tuned_mean", "f1_mean", "f1_tuned_mean"]
+
+
+def show_algorithm(artifacts, algorithm):
+    """One algorithm's results: what it is, a table of all its runs, then the figures of every run.
+
+    Figures are drawn from the saved CSVs on first use (src.run_figures); nothing is retrained.
+    """
+    from IPython.display import Image, Markdown, display
+
+    from .models.registry import get_spec
+    from .run_figures import algorithm_runs, make_run_figures
+    root = Path(artifacts)
+    spec = get_spec(algorithm)
+    display(Markdown(f"### {spec.name} (`{algorithm}`, {spec.family})"))
+    run_ids = algorithm_runs(root, algorithm)
+    if not run_ids:
+        print(f"No finished run of {algorithm} under {root / 'runs'}")
+        return
+    table = pd.concat([pd.read_csv(root / "runs" / r / "metrics.csv") for r in run_ids], ignore_index=True)
+    display(table[[c for c in ALGORITHM_COLUMNS if c in table.columns]].round(4))
+    for run_id in run_ids:
+        display(Markdown(f"#### `{run_id}`"))
+        for figure in make_run_figures(root / "runs" / run_id):
+            display(Image(filename=str(figure)))
+
+
+def show_algorithms_overview(artifacts):
+    """Best run of each algorithm side by side (selected on inner-validation AP)."""
+    from IPython.display import Image, Markdown, display
+
+    from .run_figures import plot_algorithms_overview
+    root = Path(artifacts)
+    (root / "comparison").mkdir(exist_ok=True)
+    path = root / "comparison" / "algorithms_overview.png"
+    best = plot_algorithms_overview(root, path)
+    display(Markdown("### All algorithms: best run of each"))
+    display(pd.DataFrame({"algorithm": list(best), "best_run": list(best.values())}))
+    display(Image(filename=str(path)))
 
 
 def show_experiment(artifacts, name):

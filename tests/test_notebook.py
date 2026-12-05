@@ -49,9 +49,10 @@ class NotebookTests(unittest.TestCase):
             elif cur is not None:
                 self.assertEqual(c["cell_type"], "code")
                 cur["code"] += 1
-        self.assertEqual(len(sections), 10)
+        self.assertEqual(len(sections), 11)
         for s in sections:  # E4 has one cell per DL model so a Colab session limit stops at most one model
-            self.assertLessEqual(s["code"], 5 if "E4" in s["head"] else 2, s["head"])
+            limit = 5 if "E4" in s["head"] else 10 if "per algorithm" in s["head"] else 2
+            self.assertLessEqual(s["code"], limit, s["head"])
 
     def test_show_experiment_reads_comparison_table(self):
         (self.root / "comparison").mkdir()
