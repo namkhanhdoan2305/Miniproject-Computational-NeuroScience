@@ -12,7 +12,7 @@ import os
 import pandas as pd
 
 from src.notebook import (explain_run_ids, run_module, setup_environment, show_dataset_summary,
-                          show_experiment, show_feature_summary, show_run)
+                          show_experiment, show_feature_summary, show_preprocessing, show_run)
 from tests.synthetic import make_dataset, write_artifacts
 
 NB = Path(__file__).resolve().parents[1] / "notebooks" / "main.ipynb"
@@ -28,7 +28,8 @@ class NotebookTests(unittest.TestCase):
     def test_main_notebook_is_english_parses_and_has_required_sections(self):
         nb = json.loads(NB.read_text())
         heads = [c["source"][0] for c in nb["cells"] if c["cell_type"] == "markdown" and c["source"]]
-        for tag in ("E0/E1", "E2", "E3", "E4", "E5", "E6", "cluster"):
+        for tag in ("Data", "Preprocessing", "Feature", "Evaluation protocol", "Classical machine learning",
+                    "Deep learning", "Comparison", "Explainability", "cluster"):
             self.assertTrue(any(tag in h for h in heads), tag)
         for c in nb["cells"]:
             if c["cell_type"] == "code":
@@ -39,20 +40,45 @@ class NotebookTests(unittest.TestCase):
         self.assertIsNone(re.search(VIET, text, re.I))
         self.assertNotIn('git", "-C', json.dumps(nb))
 
-    def test_sections_have_one_markdown_and_at_most_two_code_cells(self):
+    def test_every_algorithm_has_its_own_train_and_results_cell(self):
+        from src.run_figures import ALGORITHMS
         nb = json.loads(NB.read_text())
-        sections, cur = [], None
-        for c in nb["cells"]:
-            if c["cell_type"] == "markdown" and re.match(r"## \d", c["source"][0]):
-                cur = {"md": 1, "code": 0, "head": c["source"][0]}
-                sections.append(cur)
-            elif cur is not None:
-                self.assertEqual(c["cell_type"], "code")
-                cur["code"] += 1
-        self.assertEqual(len(sections), 11)
-        for s in sections:  # E4 has one cell per DL model so a Colab session limit stops at most one model
-            limit = 5 if "E4" in s["head"] else 10 if "per algorithm" in s["head"] else 2
-            self.assertLessEqual(s["code"], limit, s["head"])
+        sources = ["".join(c["source"]) for c in nb["cells"]]
+        for algorithm in ALGORITHMS:
+            cell = [s for s in sources if f'train_algorithm(ARTIFACTS, "{algorithm}")' in s]
+            self.assertEqual(len(cell), 1, algorithm)
+            self.assertIn(f'show_algorithm(ARTIFACTS, "{algorithm}")', cell[0])
+            i = sources.index(cell[0])
+            self.assertEqual(nb["cells"][i - 1]["cell_type"], "markdown", algorithm)  # described right above
+
+    def test_markdown_is_about_methods_not_infrastructure(self):
+        nb = json.loads(NB.read_text())
+        text = " ".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "markdown").lower()
+        for word in ("gpu", "cuml", "kaggle", "colab", "parallel", "checkpoint"):
+            self.assertNotIn(word, text)
+
+    def test_train_algorithm_runs_every_catalogue_variant(self):
+        from src.notebook import train_algorithm
+        with patch("src.notebook.run_module") as run:
+            train_algorithm(self.root, "lda")
+        args = [c.args for c in run.call_args_list]
+        self.assertEqual(len(args), 5)
+        self.assertIn(("src.run", "--model", "lda", "--input", "erp_bins", "--align", "ea", "--device", "auto"), args)
+        with self.assertRaises(KeyError):
+            train_algorithm(self.root, "nope")
+
+    def test_show_preprocessing_shows_before_after_figures_in_order(self):
+        from src.notebook import show_preprocessing
+        write_artifacts(make_dataset(), self.root)
+        qc = self.root / "qc" / "sub-01" / "run1"
+        qc.mkdir(parents=True)
+        for name in ("psd_before_after.png", "raw_filtered_ica_traces.png", "notes.png"):
+            (qc / name).write_bytes(b"x")
+        with patch("IPython.display.display"), patch("IPython.display.Image") as img:
+            show_preprocessing(self.root)
+        shown = [Path(c.kwargs["filename"]).name for c in img.call_args_list]
+        self.assertEqual(shown[:2], ["raw_filtered_ica_traces.png", "psd_before_after.png"])
+        self.assertNotIn("notes.png", shown)
 
     def test_show_experiment_reads_comparison_table(self):
         (self.root / "comparison").mkdir()
@@ -114,6 +140,7 @@ class NotebookTests(unittest.TestCase):
         buf = io.StringIO()
         with patch("IPython.display.display"), contextlib.redirect_stdout(buf):
             show_dataset_summary(self.root)
+            show_preprocessing(self.root)
             show_feature_summary(self.root)
         out = buf.getvalue()
         self.assertIn("Subjects: 6", out)

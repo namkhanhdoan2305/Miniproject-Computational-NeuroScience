@@ -113,6 +113,15 @@ ALGORITHM_COLUMNS = ["run_id", "input", "align", "n_seeds", "inner_val_ap_select
                      "average_precision_mean", "balanced_accuracy_tuned_mean", "f1_mean", "f1_tuned_mean"]
 
 
+RUN_FIGURE_CAPTIONS = {
+    "performance.png": "ROC and precision-recall curves per outer fold, confusion matrices at the default and the "
+                       "tuned threshold, and the score distribution of Standard and Target test trials.",
+    "per_subject.png": "Result of every test subject (sorted) and of every outer fold.",
+    "learning_curves.png": "Training curves: loss on the training and inner-validation subjects, and "
+                           "inner-validation average precision per epoch.",
+}
+
+
 def show_algorithm(artifacts, algorithm):
     """One algorithm's results: what it is, a table of all its runs, then the figures of every run.
 
@@ -134,6 +143,7 @@ def show_algorithm(artifacts, algorithm):
     for run_id in run_ids:
         display(Markdown(f"#### `{run_id}`"))
         for figure in make_run_figures(root / "runs" / run_id):
+            display(Markdown(RUN_FIGURE_CAPTIONS.get(figure.name, "")))
             display(Image(filename=str(figure)))
 
 
@@ -194,7 +204,7 @@ def _figures(directory, names=None):
 
 
 def show_dataset_summary(artifacts):
-    """Print cohort counts from metadata.json/y/groups/ch_names and show dataset figures; QC is optional."""
+    """Print cohort counts from metadata.json/y/groups/ch_names and show the dataset overview figure."""
     root = Path(artifacts)
     meta = read_json(root / "metadata.json")
     y = np.load(root / "y.npy", mmap_mode="r", allow_pickle=False)
@@ -206,15 +216,68 @@ def show_dataset_summary(artifacts):
           f"Channels: {len(channels)}\nSampling rate: {meta.get('sfreq', 'n/a')} Hz\n"
           f"Epoch array shape: {tuple(meta.get('shape', []))}")
     _ensure_descriptive_figures(root)
-    _figures(root, ["dataset_overview.png", "processed_trial_examples.png", "grand_average_erp.png", "erp_sub01_check.png"])
-    qc = sorted(root.glob("qc/*/*.png")) + sorted(root.glob("qc/*/*/*.png"))
-    if qc:
-        from IPython.display import Image, Markdown, display
-        for path in qc[:12]:
-            display(Markdown(f"`{path.relative_to(root)}`"))
+    _figures(root, ["dataset_overview.png"])
+
+
+# (file name, caption) of the recording-level QC figures, in reading order: raw -> filtered -> ICA -> epochs.
+PREPROCESSING_FIGURES = (
+    ("raw_filtered_ica_traces.png", "Before vs after: the same 10 s of signal raw, after notch + band-pass + "
+                                    "resampling, and after ICA eye-artifact removal."),
+    ("psd_before_after.png", "Before vs after: power spectrum of the same segment at each stage "
+                             "(50 Hz line noise and out-of-band power removed)."),
+    ("channel_quality.png", "Raw channel quality (heuristic flags)."),
+    ("ica_eog_scores.png", "ICA: correlation of every component with the frontal EOG proxies (Fp1, Fp2); "
+                           "components above threshold are removed."),
+    ("ica_sources.png", "ICA: time courses of the removed components."),
+    ("erp_stages_matched_trials.png", "Before vs after: Target and Standard ERPs on the same trials at each stage."),
+    ("event_retention.png", "Trials kept after epoching and amplitude rejection."),
+    ("single_trial_heatmap.png", "After preprocessing: single trials at a midline channel."),
+    ("p300_topography.png", "After preprocessing: scalp map of the P300 window."),
+)
+
+
+def show_preprocessing(artifacts, subject=None, recording=0):
+    """Before/after preprocessing figures of one QC subject, then the cohort-level processed data figures."""
+    from IPython.display import Image, Markdown, display
+    root = Path(artifacts)
+    recordings = sorted(p for p in root.glob(f"qc/{subject or '*'}/*") if p.is_dir())
+    if recordings:
+        qc_dir = recordings[min(recording, len(recordings) - 1)]
+        display(Markdown(f"**Recording `{qc_dir.parent.name}/{qc_dir.name}`**"))
+        for name, caption in PREPROCESSING_FIGURES:
+            if (qc_dir / name).exists():
+                display(Markdown(caption))
+                display(Image(filename=str(qc_dir / name)))
+        for path in sorted(qc_dir.glob("ica_components_*.png"))[:1]:
+            display(Markdown("ICA: scalp maps of the components."))
             display(Image(filename=str(path)))
     else:
-        print("No QC figures found (QC is optional and was not generated).")
+        print("No QC figures found (they are written while the raw files of qc.detail_subjects are available).")
+    _ensure_descriptive_figures(root)
+    for name, caption in (("processed_trial_examples.png", "After preprocessing: example epochs of each class."),
+                          ("grand_average_erp.png", "After preprocessing: grand-average ERP over all subjects "
+                                                    "(Target vs Standard, P300 window shaded).")):
+        if (root / name).exists():
+            display(Markdown(caption))
+            display(Image(filename=str(root / name)))
+
+
+def train_algorithm(artifacts, algorithm, device="auto"):
+    """Run the cross-validation of every catalogue run of one algorithm (input sets and EA variants).
+
+    Finished runs with a matching config hash are reused, and an interrupted run continues at its next fold.
+    """
+    from .experiments import ALL_RUNS
+    specs = [s for s in ALL_RUNS if s.model == algorithm]
+    if not specs:
+        raise KeyError(f"No catalogue run for {algorithm!r}")
+    for spec in specs:
+        args = ["--model", spec.model]
+        if spec.input:
+            args += ["--input", spec.input]
+        if spec.align:
+            args += ["--align", spec.align]
+        run_module("src.run", *args, "--device", device, artifacts=artifacts)
 
 
 def show_feature_summary(artifacts):
