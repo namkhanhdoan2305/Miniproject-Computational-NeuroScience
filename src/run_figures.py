@@ -219,6 +219,150 @@ def plot_algorithms_overview(root: Path, path: Path) -> dict[str, str]:
     return best
 
 
+def _label(algorithm: str, run_id: str) -> str:
+    return run_id if run_id.startswith(algorithm) else f"{algorithm} ({run_id})"
+
+
+def plot_roc_pr_comparison(root: Path, best: dict[str, str], path: Path) -> None:
+    """Mean ROC and PR curve (+/- SD over outer folds, seed 0) of the best run of every algorithm."""
+    grid = np.linspace(0, 1, 201)
+    fig, (roc_ax, pr_ax) = plt.subplots(1, 2, figsize=(15, 6.5))
+    for i, (algorithm, run_id) in enumerate(best.items()):
+        oof = _seed0(pd.read_csv(Path(root) / "runs" / run_id / "oof_predictions.csv"))
+        tprs, precs = [], []
+        for _, part in oof.groupby("fold"):
+            fpr, tpr, _ = roc_curve(part["y_true"], part["score"])
+            tprs.append(np.interp(grid, fpr, tpr))
+            prec, rec, _ = precision_recall_curve(part["y_true"], part["score"])
+            precs.append(np.interp(grid, rec[::-1], prec[::-1]))
+        summary = pd.read_csv(Path(root) / "runs" / run_id / "metrics.csv").iloc[0]
+        color, style = f"C{i % 10}", "-" if i < 10 else "--"
+        for ax, curves, metric in ((roc_ax, tprs, "roc_auc"), (pr_ax, precs, "average_precision")):
+            mean, sd = np.mean(curves, axis=0), np.std(curves, axis=0)
+            ax.plot(grid, mean, color=color, ls=style, lw=1.5,
+                    label=f"{_label(algorithm, run_id)}: {summary[metric + '_mean']:.3f}")
+            ax.fill_between(grid, mean - sd, mean + sd, color=color, alpha=0.08)
+    roc_ax.plot([0, 1], [0, 1], "k:", lw=0.8)
+    roc_ax.set(xlabel="False positive rate", ylabel="True positive rate", title="ROC (legend: mean ROC-AUC)")
+    pr_ax.set(xlabel="Recall", ylabel="Precision", title="Precision-recall (legend: mean AP)")
+    for ax in (roc_ax, pr_ax):
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=7, loc="lower right" if ax is roc_ax else "upper right")
+    fig.suptitle("Best run of each algorithm: mean curve over outer folds, band = +/- 1 SD", fontsize=13)
+    save_figure(fig, path)
+
+
+def plot_confusion_comparison(root: Path, best: dict[str, str], path: Path) -> None:
+    """Out-of-fold confusion matrix at the tuned threshold of the best run of every algorithm (seed 0)."""
+    n = len(best)
+    cols = min(3, n)
+    rows = int(np.ceil(n / cols))
+    fig, axes = plt.subplots(rows, cols, figsize=(4.6 * cols, 4.2 * rows), squeeze=False)
+    for ax, (algorithm, run_id) in zip(axes.flat, best.items()):
+        oof = _seed0(pd.read_csv(Path(root) / "runs" / run_id / "oof_predictions.csv"))
+        _confusion(ax, oof["y_true"], oof["y_pred_tuned"], _label(algorithm, run_id))
+    for ax in list(axes.flat)[n:]:
+        ax.axis("off")
+    fig.suptitle("Confusion matrices at the tuned threshold (row %, all outer-test trials)", fontsize=13)
+    fig.tight_layout()
+    save_figure(fig, path)
+
+
+def plot_subject_scatter(root: Path, path: Path, metrics=("f1_tuned", "roc_auc")) -> tuple[str, str]:
+    """Per-subject scores of the best ML (x) vs best DL (y) run from comparison/wilcoxon.csv."""
+    root = Path(root)
+    wil = pd.read_csv(root / "comparison" / "wilcoxon.csv")
+    run_a, run_b = wil["run_a"].iloc[0], wil["run_b"].iloc[0]
+    fig, axes = plt.subplots(1, len(metrics), figsize=(6.2 * len(metrics), 6), squeeze=False)
+    for ax, metric in zip(axes.flat, metrics):
+        a, b = (pd.read_csv(root / "runs" / r / "metrics_per_subject.csv").groupby("subject")[metric].mean()
+                for r in (run_a, run_b))
+        a, b = a.align(b, join="inner")
+        ax.scatter(a, b, s=25, alpha=0.75)
+        lo, hi = min(a.min(), b.min()) - 0.02, max(a.max(), b.max()) + 0.02
+        ax.plot([lo, hi], [lo, hi], "k--", lw=0.8)
+        ax.set(xlim=(lo, hi), ylim=(lo, hi), xlabel=f"{run_a} (best ML)", ylabel=f"{run_b} (best DL)")
+        row = wil[wil["metric"] == metric]
+        text = f"DL better: {int((b > a).sum())}/{len(a)} subjects"
+        if len(row):
+            text += f"\np (Holm) = {row['p_holm'].iloc[0]:.1e}"
+        ax.text(0.96, 0.04, text, transform=ax.transAxes, va="bottom", ha="right", fontsize=10,
+                bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "none"})
+        ax.set_title(metric)
+        ax.grid(alpha=0.3)
+    fig.suptitle("Every point is one test subject; above the diagonal = DL better", fontsize=13)
+    save_figure(fig, path)
+    return run_a, run_b
+
+
+def plot_dl_training_curves(root: Path, run_ids: list[str], path: Path) -> None:
+    """Train/validation loss and validation AP per epoch, mean +/- SD over outer folds (seed 0)."""
+    fig, axes = plt.subplots(1, 3, figsize=(17, 4.8))
+    for i, run_id in enumerate(run_ids):
+        hist = _seed0(pd.read_csv(Path(root) / "runs" / run_id / "history.csv"))
+        stats = hist.groupby("epoch")[["train_loss", "val_loss", "val_ap"]].agg(["mean", "std"])
+        for ax, column in zip(axes, ("train_loss", "val_loss", "val_ap")):
+            mean, sd = stats[(column, "mean")], stats[(column, "std")].fillna(0)
+            ax.plot(stats.index, mean, color=f"C{i}", lw=1.5, label=run_id)
+            ax.fill_between(stats.index, mean - sd, mean + sd, color=f"C{i}", alpha=0.12)
+    for ax, title in zip(axes, ("Training loss", "Inner-validation loss", "Inner-validation AP")):
+        ax.set(xlabel="Epoch", title=title)
+        ax.grid(alpha=0.3)
+    axes[0].legend(fontsize=8)
+    fig.suptitle("Deep models: mean +/- SD over outer folds (folds stop early at different epochs)", fontsize=13)
+    save_figure(fig, path)
+
+
+def plot_spatial_filters(root: Path, run_id: str, path: Path, fold: int = 1) -> None:
+    """Scalp maps of the depthwise spatial filters EEGNet learned (weights of the first spatial layer)."""
+    import mne
+    import torch
+    root = Path(root)
+    ckpt = torch.load(root / "runs" / run_id / "models" / f"fold{fold}.pt", map_location="cpu", weights_only=False)
+    weights = ckpt["state_dict"]["spatial.0.weight"].numpy()[:, 0, :, 0]  # (F1*D, channels)
+    channels = [str(c) for c in np.load(root / "ch_names.npy", allow_pickle=False)]
+    info = mne.create_info(channels, 250.0, "eeg")
+    info.set_montage(mne.channels.make_standard_montage("standard_1005"), match_case=False, on_missing="ignore")
+    cols = 8
+    rows = int(np.ceil(len(weights) / cols))
+    fig, axes = plt.subplots(rows, cols, figsize=(2.1 * cols, 2.3 * rows), squeeze=False)
+    for i, (ax, w) in enumerate(zip(axes.flat, weights)):
+        vlim = float(np.abs(w).max()) or 1.0
+        mne.viz.plot_topomap(w, info, axes=ax, show=False, cmap="RdBu_r", vlim=(-vlim, vlim), contours=0)
+        ax.set_title(f"filter {i + 1}", fontsize=8)
+    for ax in list(axes.flat)[len(weights):]:
+        ax.axis("off")
+    fig.suptitle(f"{run_id}, fold {fold}: learned spatial filter weights (sign is arbitrary; filters, not "
+                 f"activation patterns)", fontsize=11)
+    save_figure(fig, path)
+
+
+def make_comparison_figures(root: Path) -> dict[str, Path]:
+    """Cross-algorithm figures in comparison/ (and EEGNet spatial filters); returns {name: path} of those made."""
+    root = Path(root)
+    out = root / "comparison"
+    out.mkdir(exist_ok=True)
+    best = best_run_per_algorithm(root)
+    made = {}
+    if best:
+        made["roc_pr"] = out / "roc_and_pr_curves.png"
+        plot_roc_pr_comparison(root, best, made["roc_pr"])
+        made["confusion"] = out / "confusion_matrices.png"
+        plot_confusion_comparison(root, best, made["confusion"])
+    if (out / "wilcoxon.csv").exists():
+        made["scatter"] = out / "subject_scatter_best_ml_vs_dl.png"
+        plot_subject_scatter(root, made["scatter"])
+    dl = [r for a, r in best.items() if (root / "runs" / r / "history.csv").exists()]
+    if dl:
+        made["training"] = out / "dl_training_curves.png"
+        plot_dl_training_curves(root, dl, made["training"])
+    eegnet = next((r for r in ("eegnet", "eegnet__ea") if (root / "runs" / r / "models" / "fold1.pt").exists()), None)
+    if eegnet:
+        made["spatial_filters"] = out / f"spatial_filters_{eegnet}.png"
+        plot_spatial_filters(root, eegnet, made["spatial_filters"])
+    return made
+
+
 def run(root: Path, run_ids: list[str] | None = None, overwrite: bool = False) -> None:
     root = Path(root)
     if run_ids is None:
@@ -232,6 +376,7 @@ def run(root: Path, run_ids: list[str] | None = None, overwrite: bool = False) -
     if run_ids:
         (root / "comparison").mkdir(exist_ok=True)
         plot_algorithms_overview(root, root / "comparison" / "algorithms_overview.png")
+        make_comparison_figures(root)
 
 
 def main():

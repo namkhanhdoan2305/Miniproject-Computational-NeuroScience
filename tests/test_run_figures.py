@@ -7,7 +7,7 @@ from src.common import load_config
 from src.cv import RunSpec, run_cv
 from src.notebook import show_algorithm, show_algorithms_overview
 from src.run_figures import algorithm_runs, best_run_per_algorithm, make_run_figures, run
-from tests.synthetic import make_dataset
+from tests.synthetic import make_dataset, write_artifacts
 
 
 class RunFigureTests(unittest.TestCase):
@@ -23,6 +23,7 @@ class RunFigureTests(unittest.TestCase):
         config["training"]["rf_estimators"] = 10
         config["deep_learning"]["max_epochs"] = 2
         ds = make_dataset()
+        write_artifacts(ds, cls.root)
         for spec in (RunSpec("lda"), RunSpec("lda", "erp_bins"), RunSpec("random_forest"), RunSpec("eegnet")):
             run_cv(config, ds, spec, device="cpu")
 
@@ -51,6 +52,17 @@ class RunFigureTests(unittest.TestCase):
         run(self.root)
         self.assertTrue((self.root / "comparison" / "algorithms_overview.png").exists())
         self.assertTrue((self.root / "runs" / "lda__erp_bins" / "figures" / "per_subject.png").exists())
+
+    def test_comparison_figures_from_saved_outputs(self):
+        import pandas as pd
+
+        from src.run_figures import make_comparison_figures
+        (self.root / "comparison").mkdir(exist_ok=True)
+        pd.DataFrame({"run_a": ["lda"] * 2, "run_b": ["eegnet"] * 2, "metric": ["f1_tuned", "roc_auc"],
+                      "p_holm": [0.01, 0.02]}).to_csv(self.root / "comparison" / "wilcoxon.csv", index=False)
+        made = make_comparison_figures(self.root)
+        self.assertEqual(set(made), {"roc_pr", "confusion", "scatter", "training", "spatial_filters"})
+        self.assertTrue(all(p.stat().st_size > 10_000 for p in made.values()))
 
     def test_notebook_helpers_display_tables_and_figures(self):
         with patch("IPython.display.display") as d, patch("IPython.display.Image") as img:

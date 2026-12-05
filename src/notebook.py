@@ -161,6 +161,33 @@ def show_algorithms_overview(artifacts):
     display(Image(filename=str(path)))
 
 
+COMPARISON_CAPTIONS = {
+    "roc_pr": "ROC and precision-recall curves of the best run of each algorithm (mean over outer folds, band = +/- 1 SD).",
+    "confusion": "Confusion matrices of the best run of each algorithm at the tuned threshold.",
+    "scatter": "Best ML vs best DL run, one point per test subject.",
+    "training": "Training curves of the deep models (mean +/- SD over outer folds).",
+    "spatial_filters": "Spatial filters learned by the first EEGNet layer (fold 1), drawn on the scalp.",
+    "f1": "F1 at the tuned threshold of every run, grouped by experiment.",
+}
+
+
+def show_comparison_figures(artifacts, *names):
+    """Draw the cross-algorithm figures from saved outputs and display the requested ones (see COMPARISON_CAPTIONS)."""
+    from IPython.display import Image, Markdown, display
+
+    from .run_figures import make_comparison_figures
+    root = Path(artifacts)
+    made = make_comparison_figures(root)
+    made["f1"] = root / "comparison" / "f1_tuned_by_experiment.png"
+    for name in names:
+        path = made.get(name)
+        if path is None or not path.exists():
+            print(f"{name}: not available yet")
+            continue
+        display(Markdown(COMPARISON_CAPTIONS[name]))
+        display(Image(filename=str(path)))
+
+
 def show_experiment(artifacts, name):
     """Display the comparison table comparison/<name>.csv with default and tuned columns."""
     from IPython.display import Markdown, display
