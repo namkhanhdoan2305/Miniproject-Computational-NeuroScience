@@ -355,7 +355,7 @@ def make_comparison_figures(root: Path) -> dict[str, Path]:
         plot_roc_pr_comparison(root, best, made["roc_pr"])
         made["confusion"] = out / "confusion_matrices.png"
         plot_confusion_comparison(root, best, made["confusion"])
-    if (out / "wilcoxon.csv").exists():
+    if (out / "wilcoxon.csv").exists() and len(pd.read_csv(out / "wilcoxon.csv")):
         made["scatter"] = out / "subject_scatter_best_ml_vs_dl.png"
         plot_subject_scatter(root, made["scatter"])
     dl = [r for a, r in best.items() if (root / "runs" / r / "history.csv").exists()]

@@ -51,6 +51,18 @@ class NotebookTests(unittest.TestCase):
             i = sources.index(cell[0])
             self.assertEqual(nb["cells"][i - 1]["cell_type"], "markdown", algorithm)  # described right above
 
+    def test_every_step_runs_before_its_outputs_are_read(self):
+        nb = json.loads(NB.read_text())
+        code = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+
+        def first(text):
+            return next(i for i, s in enumerate(code) if text in s)
+        self.assertLessEqual(first("src.preprocess"), first("show_dataset_summary("))
+        self.assertLessEqual(first("src.preprocess"), first("show_preprocessing("))
+        self.assertLessEqual(first("src.features"), first("show_feature_summary("))
+        self.assertLess(first("src.features"), first("train_algorithm("))
+        self.assertLessEqual(first('"src.compare"'), first("show_experiment("))
+
     def test_markdown_is_about_methods_not_infrastructure(self):
         nb = json.loads(NB.read_text())
         text = " ".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "markdown").lower()
