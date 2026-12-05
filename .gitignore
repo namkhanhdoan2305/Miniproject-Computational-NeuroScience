@@ -9,3 +9,12 @@ __pycache__/
 .pytest_cache/
 .ipynb_checkpoints/
 .DS_Store
+
+# Course reports, exported PDFs and scratch files stay out of the code repository
+reports/
+output/
+tmp/
+*.pdf
+# Internal design notes
+docs/superpowers/
+.superpowers/

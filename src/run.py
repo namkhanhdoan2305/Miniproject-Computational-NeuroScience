@@ -12,11 +12,12 @@ if __package__ in (None, ""):
 
 import pandas as pd
 
-from .common import DEFAULT_CONFIG, load_config, setup_logging
-from .cv import RunSpec, run_cv
+from .common import DEFAULT_CONFIG, artifact_dir, load_config, setup_logging
+from .cv import RunSpec, load_or_create_splits, run_cv
 from .data import INPUT_KINDS, load_dataset
 from .experiments import ALL_RUNS, EXPERIMENTS
 from .models.registry import MODEL_SPECS
+from .parallel import run_parallel
 
 LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +46,10 @@ def main():
     parser.add_argument("--align", choices=["ea"])
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "mps"])
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--n-jobs", type=int, help="override training.n_jobs (CPU cores for sklearn models)")
+    parser.add_argument("--parallel", action="store_true",
+                        help="run the selected runs concurrently, one process per GPU plus one CPU slot")
+    parser.add_argument("--per-gpu", type=int, default=1, help="with --parallel: concurrent runs per GPU")
     args = parser.parse_args()
     if (args.input or args.align) and not args.model:
         parser.error("--input and --align require --model")
@@ -52,12 +57,21 @@ def main():
     config = load_config(args.config)
     if args.artifacts:
         config["paths"]["artifacts"] = str(args.artifacts)
+    if args.n_jobs is not None:
+        config["training"]["n_jobs"] = args.n_jobs
     if args.model:
         specs = [RunSpec(args.model, args.input, args.align)]
     elif args.experiment:
         specs = EXPERIMENTS[args.experiment]
     else:
         specs = ALL_RUNS
+    if args.parallel:
+        for spec in specs:
+            spec.validate()
+        if not (artifact_dir(config) / "cv_splits.json").exists():  # create once, before the workers race
+            load_or_create_splits(config, load_dataset(config))
+        run_parallel(specs, args.config, args.artifacts, per_gpu=max(1, args.per_gpu), overwrite=args.overwrite)
+        return
     run(config, specs, device=args.device, overwrite=args.overwrite)
 
 

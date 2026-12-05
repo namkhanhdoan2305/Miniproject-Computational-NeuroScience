@@ -128,6 +128,7 @@ That is 20 runs in total over nine models: `lda`, `svm`, `random_forest`, `logis
 - **EEGNet kernel (D14):** `kern_length` is 125 (half of the 250 Hz sampling rate).
 - **Compute cost:** DL costs about 4 candidates + 2 extra seeds = 6 fits per outer fold. For a quick run set `tuning.enabled: false` and `seeds.n: 1` in the config.
 - **GPU and Colab limits:** SVM uses NVIDIA cuML on the GPU when it is installed (`training.device: auto`; `cpu` forces scikit-learn, `gpu` requires cuML). The resolved cuML backend is part of the SVM config hash, so sklearn and cuML results never share a run. DL training keeps inner-train/inner-val on the GPU, evaluates inner-val in one forward pass per epoch and uses float16 mixed precision on CUDA (`deep_learning.amp`).
+- **Multi-GPU (Kaggle 2x T4):** `python -m src.run --all --parallel` runs one process per GPU (DL models, cuML SVM) plus one CPU slot for the CPU-only models, longest runs first (`--per-gpu N` packs N runs per GPU). Each process is pinned with `CUDA_VISIBLE_DEVICES` and writes only its own `runs/<run_id>/`, so results and config hashes match a sequential run. On Kaggle enable *Internet* and the *GPU T4 x2* accelerator, then use *Save & Run All*.
 - **Selection without the test set (D10):** the best ML and DL runs are picked by `inner_val_ap_select_mean` (the seed-0 chosen candidate's inner-val AP; falls back to `inner_val_ap_mean` for older runs).
 
 ---
