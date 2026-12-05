@@ -154,7 +154,7 @@ That is 20 runs in total over nine models: `lda`, `svm`, `random_forest`, `logis
 ```text
 configs/config.yaml
 notebooks/
-  main.ipynb                             # English E0-E6 notebook (Colab / Kaggle / local)
+  main.ipynb                             # English notebook: data, preprocessing, one block per algorithm, comparison, XAI
 requirements.txt                         # Core EEG & ML dependencies
 requirements-dl.txt                      # PyTorch dependency for Deep Learning
 src/
@@ -162,7 +162,7 @@ src/
   models/                                # lda, svm, random_forest, logistic_regression, xdawn_riemann, registry, estimators
   dl/                                    # estimator.py, explain.py, models/ (mlp, eegnet, eegnet_attention, shallow_convnet)
   cv.py, evaluation.py, experiments.py   # unified CV engine, metrics, E0-E6 definitions
-  run.py, compare.py, explain.py, mapping.py   # CLIs
+  run.py, compare.py, explain.py, mapping.py, run_figures.py   # CLIs
   explain_ml.py, xai_metrics.py          # XAI helpers
   visualize.py, model_plots.py, data_overview.py, notebook.py
 tests/
@@ -172,7 +172,7 @@ tests/
 Outputs live under `artifacts/`: `cv_splits.json` (shared splits), `runs/<run_id>/` (`metrics.csv`, `metrics_per_fold.csv`, `metrics_per_subject.csv`, `oof_predictions.csv`, `run.json`, `done.json`, plus `history.csv` and `models/fold{k}.pt` for DL), `comparison/` and `mapping/`. A run is skipped on resume when `done.json.config_hash` matches; use `--overwrite` to force a rerun. An unfinished run saves every completed (fold, seed) under `runs/<run_id>/partial/`; re-running it with the same config continues at the next fold, and `partial/` is deleted when the run completes.
 
 ### Running on Google Colab or Kaggle
-Open [`notebooks/main.ipynb`](notebooks/main.ipynb) on **Google Colab** or **Kaggle** (GPU recommended for DL). It detects the runtime, clones/updates this repository, links persistent artifact storage, and has one section per step E0–E6 that only calls the CLIs below and displays their results.
+Open [`notebooks/main.ipynb`](notebooks/main.ipynb) on **Google Colab** or **Kaggle** (GPU recommended for DL). It detects the runtime, clones this repository at a fixed ref and links persistent artifact storage. Sections: data, preprocessing (before/after figures), features, evaluation protocol, one train + results block per algorithm (table, ROC/PR, confusion matrices, per-subject results, DL training curves), comparison and Wilcoxon test, explainability and brain mapping. Per-run figures come from `python -m src.run_figures` and are written to `runs/<run_id>/figures/` without retraining. On a 2x T4 Kaggle runtime, run `python -m src.run --all --parallel` once first; the notebook cells then reuse the finished runs.
 
 ### Equivalent CLI Commands
 ```bash
