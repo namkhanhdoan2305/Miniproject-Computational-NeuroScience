@@ -58,7 +58,7 @@ features:
 training:
   device: auto  # SVM backend: auto = cuML on GPU when available, else scikit-learn; cpu = sklearn; gpu = require cuML
   cv_folds: 5
-  n_jobs: 2
+  n_jobs: -1  # all cores; --n-jobs or the parallel runner override it (runtime only, not hashed)
   # RBF SVM may take substantially longer than linear models on the full cohort.
   svm_c: 1.0
   svm_gamma: scale
