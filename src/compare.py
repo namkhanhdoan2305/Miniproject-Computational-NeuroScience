@@ -30,6 +30,24 @@ WILCOXON_METRICS = ("f1_tuned", "balanced_accuracy_tuned", "roc_auc", "average_p
 WILCOXON_COLUMNS = ["run_a", "run_b", "metric", "mean_a", "mean_b", "mean_diff", "wins_b", "wins_a", "n_subjects", "p_value",
                     "median_diff", "effect_size_rb", "p_holm"]
 
+# Pre-planned pairwise contrasts (run_a, run_b, question), tested on every metric in WILCOXON_METRICS with
+# one Holm correction over the whole family. Chosen before looking at results; pairs with an unfinished
+# run are skipped.
+CONTRASTS = (
+    ("eegnet", "eegnet__ea", "EA effect"),
+    ("shallow_convnet", "shallow_convnet__ea", "EA effect"),
+    ("eegnet_attention", "eegnet_attention__ea", "EA effect"),
+    ("xdawn_riemann", "xdawn_riemann__ea", "EA effect"),
+    ("lda__erp_bins", "lda__erp_bins__ea", "EA effect"),
+    ("lda", "lda__erp_bins", "features vs ERP time bins"),
+    ("svm", "svm__erp_bins", "features vs ERP time bins"),
+    ("logistic_regression", "mlp", "neural vs linear classifier on the same features"),
+    ("mlp", "eegnet", "learned from raw EEG vs handcrafted features"),
+    ("eegnet", "eegnet_attention", "temporal attention"),
+)
+BOOTSTRAP_METRICS = ("f1_tuned", "f1_subjnorm", "balanced_accuracy_tuned", "balanced_accuracy_subjnorm",
+                     "roc_auc", "average_precision")
+
 _REFERENCE_RUNS = {"E2": ["lda", "svm"], "E3": ["lda__erp_bins"], "E4a": ["lda", "svm"]}
 
 
@@ -155,6 +173,38 @@ def paired_wilcoxon(root: Path, run_a: str, run_b: str, metric: str) -> dict:
     }
 
 
+def bootstrap_ci(root: Path, run_id: str, metrics=BOOTSTRAP_METRICS, n_boot: int = 2000,
+                 seed: int = 42) -> list[dict]:
+    """Subject-level percentile bootstrap 95% CI of the mean per-subject metric of one run."""
+    df = pd.read_csv(Path(root) / "runs" / run_id / "metrics_per_subject.csv").set_index("subject")
+    rng = np.random.default_rng(seed)
+    rows = []
+    for metric in metrics:
+        if metric not in df:
+            continue
+        values = df[metric].dropna().to_numpy(dtype=float)
+        if values.size == 0:
+            continue
+        boots = values[rng.integers(0, values.size, size=(n_boot, values.size))].mean(axis=1)
+        lo, hi = np.percentile(boots, [2.5, 97.5])
+        rows.append({"run_id": run_id, "metric": metric, "subject_mean": float(values.mean()),
+                     "ci_low": float(lo), "ci_high": float(hi), "n_subjects": int(values.size)})
+    return rows
+
+
+def planned_contrasts(root: Path, finished: set[str]) -> pd.DataFrame:
+    """Paired Wilcoxon tests of CONTRASTS on WILCOXON_METRICS, Holm-corrected over the whole family."""
+    rows = []
+    for run_a, run_b, question in CONTRASTS:
+        if run_a in finished and run_b in finished:
+            rows += [{"question": question, **paired_wilcoxon(root, run_a, run_b, m)} for m in WILCOXON_METRICS]
+    if not rows:
+        return pd.DataFrame(columns=["question", *WILCOXON_COLUMNS])
+    table = pd.DataFrame(rows)
+    table["p_holm"] = holm(table["p_value"])
+    return table[["question", *WILCOXON_COLUMNS]]
+
+
 def _plot_f1(tables: dict[str, pd.DataFrame], path: Path) -> None:
     rows = [(name, r) for name, t in tables.items() for r in t.itertuples()]
     fig, ax = plt.subplots(figsize=(8, max(3, 0.35 * len(rows) + 1)))
@@ -208,6 +258,11 @@ def run(config: dict) -> None:
         LOGGER.warning("Only %s runs found; Wilcoxon needs both ML and DL, writing an empty wilcoxon.csv.", sorted(families))
         wil = pd.DataFrame(columns=WILCOXON_COLUMNS)
     wil.to_csv(out / "wilcoxon.csv", index=False)
+    finished = set(summary["run_id"])
+    planned_contrasts(root, finished).to_csv(out / "wilcoxon_contrasts.csv", index=False)
+    ci = [row for run_id in sorted(finished) for row in bootstrap_ci(root, run_id)]
+    pd.DataFrame(ci, columns=["run_id", "metric", "subject_mean", "ci_low", "ci_high", "n_subjects"]).to_csv(
+        out / "bootstrap_ci.csv", index=False)
     _plot_f1(tables, out / "f1_tuned_by_experiment.png")
 
 

@@ -31,9 +31,11 @@ class CVTests(unittest.TestCase):
         run = self.root / "runs" / "lda"
         oof = pd.read_csv(run / "oof_predictions.csv")
         self.assertEqual(sorted(oof.trial_index), list(range(len(self.ds.y))))
-        self.assertListEqual(list(oof.columns), ["trial_index", "subject", "fold", "seed", "y_true", "score", "y_pred", "y_pred_tuned"])
+        self.assertListEqual(list(oof.columns), ["trial_index", "subject", "fold", "seed", "y_true", "score", "y_pred",
+                                                 "y_pred_tuned", "y_pred_subjnorm"])
         for m in THRESHOLD_METRICS:
             self.assertIn(f"{m}_tuned_mean", summary.columns)
+            self.assertIn(f"{m}_subjnorm_mean", summary.columns)
         for c in ("inner_val_ap_mean", "inner_train_f1_tuned_mean", "threshold_tuned_mean", "roc_auc_mean"):
             self.assertIn(c, summary.columns)
 
@@ -361,3 +363,19 @@ class SvmBackendTests(unittest.TestCase):
             with mock.patch.object(svm, "cuml_available", return_value=True):
                 self.assertNotEqual(sk_auto, config_hash(self.config, RunSpec("svm"), ds))
                 self.assertEqual(lda_a, config_hash(self.config, RunSpec("lda"), ds))
+
+
+class SubjectNormalizeTests(unittest.TestCase):
+    def test_removes_subject_offset_and_scale_without_labels(self):
+        from src.cv import subject_normalize
+        rng = np.random.default_rng(0)
+        base = rng.normal(size=200)
+        groups = np.repeat(["a", "b"], 100)
+        shifted = np.where(groups == "a", base, 5 + 3 * base)  # subject b: same ranking, other offset/scale
+        z = subject_normalize(shifted, groups)
+        za = subject_normalize(base[:100], groups[:100])
+        zb = subject_normalize(base[100:], groups[100:])
+        np.testing.assert_allclose(z, np.concatenate([za, zb]))
+        for g in ("a", "b"):
+            self.assertAlmostEqual(float(np.median(z[groups == g])), 0.0, places=12)
+

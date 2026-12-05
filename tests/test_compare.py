@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 
 from src.common import load_config
-from src.compare import EXPERIMENT_TABLES, WILCOXON_COLUMNS, collect_runs, holm, paired_wilcoxon, select_best
+from src.compare import (EXPERIMENT_TABLES, WILCOXON_COLUMNS, bootstrap_ci, collect_runs, holm, paired_wilcoxon,
+                         planned_contrasts, select_best)
 from src.compare import run as compare_run
 from src.cv import RunSpec, run_cv
 from src.data import load_dataset
@@ -33,6 +34,24 @@ class CompareTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls._tmp.cleanup()
+
+    def test_bootstrap_ci_brackets_the_subject_mean(self):
+        rows = bootstrap_ci(self.root, "lda", n_boot=500)
+        self.assertEqual({r["metric"] for r in rows} >= {"f1_tuned", "f1_subjnorm", "roc_auc"}, True)
+        for r in rows:
+            self.assertLessEqual(r["ci_low"], r["subject_mean"])
+            self.assertGreaterEqual(r["ci_high"], r["subject_mean"])
+        self.assertEqual(rows, bootstrap_ci(self.root, "lda", n_boot=500))  # seeded
+
+    def test_planned_contrasts_skip_unfinished_pairs_and_holm_over_family(self):
+        from unittest.mock import patch
+        contrasts = (("lda", "mlp", "q1"), ("lda", "svm", "q2"))  # svm never ran
+        with patch("src.compare.CONTRASTS", contrasts):
+            table = planned_contrasts(self.root, {"lda", "mlp"})
+        self.assertEqual(set(zip(table["run_a"], table["run_b"])), {("lda", "mlp")})
+        self.assertEqual(len(table), 4)
+        self.assertTrue((table["p_holm"].dropna() >= table["p_value"].dropna()).all())
+        self.assertTrue(planned_contrasts(self.root, set()).empty)
 
     def test_collect_runs_only_finished_sorted_and_normalised(self):
         (self.root / "runs" / "unfinished").mkdir()

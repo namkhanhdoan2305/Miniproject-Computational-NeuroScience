@@ -80,6 +80,20 @@ class NotebookTests(unittest.TestCase):
         self.assertEqual(shown[:2], ["raw_filtered_ica_traces.png", "psd_before_after.png"])
         self.assertNotIn("notes.png", shown)
 
+    def test_pack_results_keeps_results_and_skips_arrays(self):
+        import zipfile
+
+        from src.notebook import pack_results
+        art = self.root / "artifacts"
+        (art / "runs" / "r" / "partial").mkdir(parents=True)
+        (art / "runs" / "r" / "metrics.csv").write_text("a\n1\n")
+        (art / "runs" / "r" / "partial" / "fold1_seed0.pkl").write_bytes(b"x")
+        (art / "epochs.npy").write_bytes(b"x" * 100)
+        with patch("builtins.print"):
+            target = pack_results(art)
+        names = zipfile.ZipFile(target).namelist()
+        self.assertEqual(names, ["artifacts/runs/r/metrics.csv"])
+
     def test_show_experiment_reads_comparison_table(self):
         (self.root / "comparison").mkdir()
         pd.DataFrame({"run_id": ["a"], "f1_mean": [.5], "f1_tuned_mean": [.6], "extra": [1]}).to_csv(

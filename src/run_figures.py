@@ -70,8 +70,9 @@ def _confusion(ax, y, pred, title):
 def plot_performance(run_dir: Path, path: Path) -> None:
     oof = _seed0(pd.read_csv(run_dir / "oof_predictions.csv"))
     folds = _seed0(pd.read_csv(run_dir / "metrics_per_fold.csv")).set_index("fold")
-    fig, axes = plt.subplots(2, 3, figsize=(15, 9))
-    (roc_ax, pr_ax, hist_ax), (cm_def, cm_tuned, note_ax) = axes
+    fig, axes = plt.subplots(2, 4, figsize=(20, 9))
+    (roc_ax, pr_ax, hist_ax, note_ax), (cm_def, cm_tuned, cm_sn, spare_ax) = axes
+    spare_ax.axis("off")
     for k, part in oof.groupby("fold"):
         fpr, tpr, _ = roc_curve(part["y_true"], part["score"])
         roc_ax.plot(fpr, tpr, lw=1.2, label=f"fold {k}: AUC={folds.loc[k, 'roc_auc']:.3f}")
@@ -95,10 +96,15 @@ def plot_performance(run_dir: Path, path: Path) -> None:
     hist_ax.legend(fontsize=8)
     _confusion(cm_def, oof["y_true"], oof["y_pred"], "Confusion, default threshold")
     _confusion(cm_tuned, oof["y_true"], oof["y_pred_tuned"], "Confusion, tuned threshold")
+    if "y_pred_subjnorm" in oof:
+        _confusion(cm_sn, oof["y_true"], oof["y_pred_subjnorm"], "Confusion, subject-normalized threshold")
+    else:
+        cm_sn.axis("off")
     note_ax.axis("off")
     summary = pd.read_csv(run_dir / "metrics.csv").iloc[0]
     lines = [f"{m}: {summary[m + '_mean']:.3f} +/- {summary[m + '_std']:.3f}"
-             for m in ("roc_auc", "average_precision", "balanced_accuracy", "balanced_accuracy_tuned", "f1", "f1_tuned")
+             for m in ("roc_auc", "average_precision", "balanced_accuracy", "balanced_accuracy_tuned",
+                       "balanced_accuracy_subjnorm", "f1", "f1_tuned", "f1_subjnorm")
              if m + "_mean" in summary and m + "_std" in summary]
     note_ax.text(0, 1, "Mean +/- std over folds\n\n" + "\n".join(lines), va="top", family="monospace", fontsize=10)
     seeds = pd.read_csv(run_dir / "metrics_per_fold.csv")["seed"].nunique()

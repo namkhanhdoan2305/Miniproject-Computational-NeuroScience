@@ -13,8 +13,8 @@ from .common import read_json
 # ---------------------------------------------------------------------------
 # Helpers for notebooks/main.ipynb (unified runs under artifacts/runs and artifacts/comparison)
 # ---------------------------------------------------------------------------
-EXPERIMENT_COLUMNS = ["run_id", "f1_mean", "f1_tuned_mean", "balanced_accuracy_tuned_mean",
-                      "roc_auc_mean", "average_precision_mean", "inner_val_ap_mean"]
+EXPERIMENT_COLUMNS = ["run_id", "f1_mean", "f1_tuned_mean", "f1_subjnorm_mean", "balanced_accuracy_tuned_mean",
+                      "balanced_accuracy_subjnorm_mean", "roc_auc_mean", "average_precision_mean", "inner_val_ap_mean"]
 
 
 def experiment_columns(frame):
@@ -110,7 +110,8 @@ def show_run(artifacts, run_id):
 
 
 ALGORITHM_COLUMNS = ["run_id", "input", "align", "n_seeds", "inner_val_ap_select_mean", "roc_auc_mean",
-                     "average_precision_mean", "balanced_accuracy_tuned_mean", "f1_mean", "f1_tuned_mean"]
+                     "average_precision_mean", "balanced_accuracy_tuned_mean", "balanced_accuracy_subjnorm_mean",
+                     "f1_mean", "f1_tuned_mean", "f1_subjnorm_mean"]
 
 
 RUN_FIGURE_CAPTIONS = {
@@ -186,6 +187,20 @@ def show_comparison_figures(artifacts, *names):
             continue
         display(Markdown(COMPARISON_CAPTIONS[name]))
         display(Image(filename=str(path)))
+
+
+def pack_results(artifacts, name="oddball_results.zip"):
+    """Zip every result file (CSV, JSON, figures, models) next to the artifacts folder; skips the epoch arrays."""
+    import zipfile
+    root = Path(artifacts)
+    target = root.parent / name
+    keep = {".csv", ".json", ".png", ".html", ".pt"}
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and path.suffix in keep and "partial" not in path.parts:
+                archive.write(path, path.relative_to(root.parent))
+    print(f"Saved {target} ({target.stat().st_size / 1e6:.1f} MB)")
+    return target
 
 
 def show_experiment(artifacts, name):

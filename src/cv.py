@@ -2,7 +2,8 @@
 
 Per outer fold: split outer-train subjects into inner-train / inner-val, fit on inner-train
 (inner-val is used for DL early stopping), tune the F1 threshold on inner-val scores, then score
-the outer-test subjects with the same fitted model at both the default and the tuned threshold.
+the outer-test subjects with the same fitted model at the default threshold, the tuned threshold, and
+a threshold tuned on subject-normalized scores (`_subjnorm`, see subject_normalize).
 """
 from __future__ import annotations
 
@@ -26,13 +27,18 @@ from .thresholding import split_inner_subjects, tune_threshold
 
 THRESHOLD_METRICS = ("accuracy", "balanced_accuracy", "precision", "recall", "f1")
 TUNED_COLUMNS = tuple(f"{m}_tuned" for m in THRESHOLD_METRICS)
-FOLD_INFO_COLUMNS = ("fold", "seed", "params", "n_candidates", "n_test", "threshold_default", "threshold_tuned", "inner_train_f1_tuned",
+SUBJNORM_COLUMNS = tuple(f"{m}_subjnorm" for m in THRESHOLD_METRICS)
+FOLD_INFO_COLUMNS = ("fold", "seed", "params", "n_candidates", "n_test", "threshold_default", "threshold_tuned",
+                     "threshold_subjnorm", "inner_train_f1_tuned",
                      "inner_val_f1_tuned", "inner_val_ap", "fit_seconds")
 SUBJECT_INFO_COLUMNS = ("subject", "fold", "n_trials", "n_target")
-SEED_STD_METRICS = ("f1_tuned", "balanced_accuracy_tuned", "roc_auc", "average_precision")
+SEED_STD_METRICS = ("f1_tuned", "balanced_accuracy_tuned", "f1_subjnorm", "balanced_accuracy_subjnorm",
+                    "roc_auc", "average_precision")
+EVALUATION_VERSION = 2  # bump when the saved outputs change schema, so older finished runs are recomputed
 SEED_STRIDE = 1000  # model seed of repeat s is base_seed + SEED_STRIDE * s
 PARTIAL_DIR = "partial"  # per-(fold, seed) checkpoints of an unfinished run
-OOF_COLUMNS = ("trial_index", "subject", "fold", "seed", "y_true", "score", "y_pred", "y_pred_tuned")
+OOF_COLUMNS = ("trial_index", "subject", "fold", "seed", "y_true", "score", "y_pred", "y_pred_tuned",
+               "y_pred_subjnorm")
 
 
 @dataclass(frozen=True)
@@ -109,6 +115,7 @@ def config_hash(config: dict, spec: RunSpec, ds: Dataset) -> str:
     """Fingerprint of the run spec, relevant config, the dataset signature and the saved split manifest."""
     training = {k: v for k, v in config["training"].items() if k not in RUNTIME_TRAINING_KEYS}
     payload = {
+        "evaluation_version": EVALUATION_VERSION,
         "spec": asdict(spec),
         "input": spec.resolved_input(),
         "dataset": _dataset_fingerprint(ds),
@@ -154,11 +161,28 @@ def _threshold_metrics(y, pred) -> dict:
     }
 
 
-def _metric_row(y, scores, pred, pred_tuned) -> dict:
+def _metric_row(y, scores, pred, pred_tuned, pred_subjnorm) -> dict:
     row = _metrics(y, pred, scores)
-    tuned = _metrics(y, pred_tuned, scores)
-    row.update({f"{m}_tuned": tuned[m] for m in THRESHOLD_METRICS})
+    row.update({f"{m}_tuned": v for m, v in _threshold_metrics(y, pred_tuned).items()})
+    row.update({f"{m}_subjnorm": v for m, v in _threshold_metrics(y, pred_subjnorm).items()})
     return row
+
+
+def subject_normalize(scores, groups) -> np.ndarray:
+    """Robust z-score of the scores within each subject: (s - median) / IQR of that subject's own trials.
+
+    Uses no labels. It removes the per-subject offset and scale of the decision score, so one threshold
+    tuned on the inner-validation subjects transfers to new subjects (transductive: needs the test
+    subject's unlabeled trials, like Euclidean Alignment).
+    """
+    scores = np.asarray(scores, dtype=np.float64)
+    groups = np.asarray(groups)
+    out = np.empty_like(scores)
+    for subject in np.unique(groups):
+        m = groups == subject
+        q25, q50, q75 = np.percentile(scores[m], [25, 50, 75])
+        out[m] = (scores[m] - q50) / max(q75 - q25, 1e-12)
+    return out
 
 
 def _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device, seed_offset=0):
@@ -213,6 +237,7 @@ def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=Non
         n_candidates = 1
         s_val = est.score(x[in_val])
     t, val_f1 = tune_threshold(y[in_val], s_val, "f1")
+    t_sn, _ = tune_threshold(y[in_val], subject_normalize(s_val, groups[in_val]), "f1")
     s_tr = est.score(x[in_tr])
     s_test = est.score(x[test])
     row = {
@@ -223,6 +248,7 @@ def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=Non
         "n_test": int(len(test)),
         "threshold_default": float(est.default_threshold),
         "threshold_tuned": float(t),
+        "threshold_subjnorm": float(t_sn),
         "inner_train_f1_tuned": float(f1_score(y[in_tr], (s_tr >= t).astype(int), pos_label=1, zero_division=0)),
         "inner_val_f1_tuned": float(val_f1),
         "inner_val_ap": float(average_precision_score(y[in_val], s_val)),
@@ -230,22 +256,24 @@ def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=Non
     }
     pred = (s_test >= est.default_threshold).astype(int)
     pred_tuned = (s_test >= t).astype(int)
-    row.update(_metric_row(y[test], s_test, pred, pred_tuned))
-    return est, row, s_test, pred, pred_tuned
+    pred_subjnorm = (subject_normalize(s_test, groups[test]) >= t_sn).astype(int)
+    row.update(_metric_row(y[test], s_test, pred, pred_tuned, pred_subjnorm))
+    return est, row, s_test, pred, pred_tuned, pred_subjnorm
 
 
 def _fit_fold_seed(config, model, spec, x, y, groups, k, train, test, device, candidate, seed, run_dir) -> dict:
     """Run one (fold, seed) and return everything the run summary needs, as a picklable dict."""
-    est, row, s_test, pred, pred_tuned = _run_fold(
+    est, row, s_test, pred, pred_tuned, pred_subjnorm = _run_fold(
         config, model, x, y, groups, k, train, test, device, candidate, seed * SEED_STRIDE)
     oof = pd.DataFrame({"trial_index": test, "subject": groups[test], "fold": k, "seed": seed,
-                        "y_true": y[test], "score": s_test, "y_pred": pred, "y_pred_tuned": pred_tuned})
+                        "y_true": y[test], "score": s_test, "y_pred": pred, "y_pred_tuned": pred_tuned,
+                        "y_pred_subjnorm": pred_subjnorm})
     subjects = []
     for subject in np.unique(groups[test]):
         m = groups[test] == subject
         subjects.append({"subject": subject, "fold": k, "n_trials": int(m.sum()),
                          "n_target": int(y[test][m].sum()),
-                         **_metric_row(y[test][m], s_test[m], pred[m], pred_tuned[m])})
+                         **_metric_row(y[test][m], s_test[m], pred[m], pred_tuned[m], pred_subjnorm[m])})
     history = None
     if model.family == "DL":
         if seed == 0:  # only the seed-0 model is saved (explain reads it)
@@ -319,9 +347,9 @@ def run_cv(config: dict, ds: Dataset, spec: RunSpec, device: str = "auto", overw
             if part["history"] is not None:
                 histories.append(part["history"])
 
-    folds = pd.DataFrame(fold_rows, columns=[*FOLD_INFO_COLUMNS, *METRICS, *TUNED_COLUMNS])
+    folds = pd.DataFrame(fold_rows, columns=[*FOLD_INFO_COLUMNS, *METRICS, *TUNED_COLUMNS, *SUBJNORM_COLUMNS])
     folds.to_csv(run_dir / "metrics_per_fold.csv", index=False)
-    subject_cols = [*METRICS, *TUNED_COLUMNS]
+    subject_cols = [*METRICS, *TUNED_COLUMNS, *SUBJNORM_COLUMNS]
     subjects = pd.DataFrame(subject_rows, columns=[*SUBJECT_INFO_COLUMNS, *subject_cols])
     subjects = subjects.groupby(list(SUBJECT_INFO_COLUMNS), sort=False, as_index=False)[subject_cols].mean()
     subjects.to_csv(run_dir / "metrics_per_subject.csv", index=False)
