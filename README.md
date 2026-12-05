@@ -127,6 +127,7 @@ That is 20 runs in total over nine models: `lda`, `svm`, `random_forest`, `logis
 - **Statistics (D13):** `wilcoxon.csv` adds `median_diff`, the rank-biserial effect size `effect_size_rb` and Holm-corrected `p_holm` over the metrics tested.
 - **EEGNet kernel (D14):** `kern_length` is 125 (half of the 250 Hz sampling rate).
 - **Compute cost:** DL costs about 4 candidates + 2 extra seeds = 6 fits per outer fold. For a quick run set `tuning.enabled: false` and `seeds.n: 1` in the config.
+- **GPU and Colab limits:** SVM uses NVIDIA cuML on the GPU when it is installed (`training.device: auto`; `cpu` forces scikit-learn, `gpu` requires cuML). The resolved cuML backend is part of the SVM config hash, so sklearn and cuML results never share a run. DL training keeps inner-train/inner-val on the GPU, evaluates inner-val in one forward pass per epoch and uses float16 mixed precision on CUDA (`deep_learning.amp`).
 - **Selection without the test set (D10):** the best ML and DL runs are picked by `inner_val_ap_select_mean` (the seed-0 chosen candidate's inner-val AP; falls back to `inner_val_ap_mean` for older runs).
 
 ---
@@ -167,7 +168,7 @@ tests/
   synthetic.py, test_pipeline.py, test_notebook.py, ... # offline unit tests on a synthetic dataset
 ```
 
-Outputs live under `artifacts/`: `cv_splits.json` (shared splits), `runs/<run_id>/` (`metrics.csv`, `metrics_per_fold.csv`, `metrics_per_subject.csv`, `oof_predictions.csv`, `run.json`, `done.json`, plus `history.csv` and `models/fold{k}.pt` for DL), `comparison/` and `mapping/`. A run is skipped on resume when `done.json.config_hash` matches; use `--overwrite` to force a rerun.
+Outputs live under `artifacts/`: `cv_splits.json` (shared splits), `runs/<run_id>/` (`metrics.csv`, `metrics_per_fold.csv`, `metrics_per_subject.csv`, `oof_predictions.csv`, `run.json`, `done.json`, plus `history.csv` and `models/fold{k}.pt` for DL), `comparison/` and `mapping/`. A run is skipped on resume when `done.json.config_hash` matches; use `--overwrite` to force a rerun. An unfinished run saves every completed (fold, seed) under `runs/<run_id>/partial/`; re-running it with the same config continues at the next fold, and `partial/` is deleted when the run completes.
 
 ### Running on Google Colab or Kaggle
 Open [`notebooks/main.ipynb`](notebooks/main.ipynb) on **Google Colab** or **Kaggle** (GPU recommended for DL). It detects the runtime, clones/updates this repository, links persistent artifact storage, and has one section per step E0–E6 that only calls the CLIs below and displays their results.

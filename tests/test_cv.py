@@ -266,3 +266,98 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(sorted(set(offsets)), [0, 1000])
         self.assertEqual(offsets.count(0), 6)  # 2 candidates x 3 folds
         self.assertEqual(offsets.count(1000), 3)
+
+
+class FoldResumeTests(unittest.TestCase):
+    """Per-(fold, seed) checkpoints: an interrupted run resumes at the next unfinished fold."""
+
+    setUp = CVTests.setUp
+
+    def test_interrupted_run_resumes_from_partial_results(self):
+        import src.cv as cv
+        real = cv._run_fold
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(args[5])  # fold index k
+            if args[5] == 3 and len(calls) == 3:
+                raise KeyboardInterrupt("simulated Colab disconnect")
+            return real(*args, **kwargs)
+
+        cv._run_fold = flaky
+        self.addCleanup(setattr, cv, "_run_fold", real)
+        with self.assertRaises(KeyboardInterrupt):
+            run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        partial = self.root / "runs/lda/partial"
+        self.assertEqual(sorted(p.name for p in partial.glob("*.pkl")), ["fold1_seed0.pkl", "fold2_seed0.pkl"])
+        calls.clear()
+        resumed = run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        self.assertEqual(calls, [3])  # folds 1-2 come from partial/, only fold 3 is fitted
+        self.assertFalse(partial.exists())
+        cv._run_fold = real
+        fresh = run_cv(self.config, self.ds, RunSpec("lda"), device="cpu", overwrite=True)
+        timing = [c for c in fresh.columns if c.startswith("fit_seconds")]
+        pd.testing.assert_frame_equal(resumed.drop(columns=timing), fresh.drop(columns=timing))
+
+    def test_partial_results_are_discarded_when_config_changes(self):
+        import src.cv as cv
+        real = cv._run_fold
+
+        def stop_at_fold2(*args, **kwargs):
+            if args[5] == 2:
+                raise KeyboardInterrupt
+            return real(*args, **kwargs)
+
+        cv._run_fold = stop_at_fold2
+        self.addCleanup(setattr, cv, "_run_fold", real)
+        with self.assertRaises(KeyboardInterrupt):
+            run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        cv._run_fold = real
+        self.config["training"]["lda_priors"] = [0.4, 0.6]
+        calls = []
+        cv._run_fold = lambda *a, **kw: (calls.append(a[5]), real(*a, **kw))[1]
+        run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
+        self.assertEqual(calls, [1, 2, 3])
+
+
+class SvmBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.config = load_config()
+
+    def test_cpu_forces_sklearn_and_gpu_requires_cuml(self):
+        from unittest import mock
+
+        from sklearn.svm import SVC
+
+        import src.models.svm as svm
+        self.config["training"]["device"] = "cpu"
+        self.assertEqual(svm.resolve_backend(self.config), "sklearn")
+        self.assertIsInstance(svm.build(self.config), SVC)
+        with mock.patch.object(svm, "cuml_available", return_value=False):
+            self.config["training"]["device"] = "auto"
+            self.assertEqual(svm.resolve_backend(self.config), "sklearn")
+            self.config["training"]["device"] = "gpu"
+            with self.assertRaises(RuntimeError):
+                svm.resolve_backend(self.config)
+        with mock.patch.object(svm, "cuml_available", return_value=True):
+            self.config["training"]["device"] = "auto"
+            self.assertEqual(svm.resolve_backend(self.config), "cuml")
+
+    def test_cuml_backend_changes_svm_hash_but_sklearn_keeps_it(self):
+        from unittest import mock
+
+        import src.models.svm as svm
+        from src.cv import config_hash
+        ds = make_dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.config["paths"]["artifacts"] = tmp
+            self.config["training"]["device"] = "auto"
+            with mock.patch.object(svm, "cuml_available", return_value=False):
+                sk_auto = config_hash(self.config, RunSpec("svm"), ds)
+                lda_a = config_hash(self.config, RunSpec("lda"), ds)
+            self.config["training"]["device"] = "cpu"
+            self.assertEqual(sk_auto, config_hash(self.config, RunSpec("svm"), ds))  # device is runtime-only
+            self.config["training"]["device"] = "auto"
+            with mock.patch.object(svm, "cuml_available", return_value=True):
+                self.assertNotEqual(sk_auto, config_hash(self.config, RunSpec("svm"), ds))
+                self.assertEqual(lda_a, config_hash(self.config, RunSpec("lda"), ds))

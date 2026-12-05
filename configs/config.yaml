@@ -56,7 +56,7 @@ features:
   wavelet: db4
   wavelet_level: 4
 training:
-  device: auto  # NVIDIA cuML for SVM/LR when available; preserve CPU baselines otherwise.
+  device: auto  # SVM backend: auto = cuML on GPU when available, else scikit-learn; cpu = sklearn; gpu = require cuML
   cv_folds: 5
   n_jobs: 2
   # RBF SVM may take substantially longer than linear models on the full cohort.
@@ -90,7 +90,8 @@ xdawn:
   tune_threshold: true
 deep_learning:
   device: auto  # auto uses cuda > mps > cpu
-  batch_size: 64
+  batch_size: 128  # data stays on the GPU; 128 keeps enough updates per epoch for the lr grid
+  amp: true  # float16 autocast + GradScaler on CUDA only (ignored on CPU/MPS)
   max_epochs: 60
   patience: 10
   learning_rate: 0.001
