@@ -1,6 +1,7 @@
 """TorchEstimator: the DL training loop behind the common fit/score estimator interface."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import random
 from pathlib import Path
@@ -86,16 +87,31 @@ def _make_loss_fn(loss_name: str, pos_weight_val: float, focal_gamma: float, dev
     raise ValueError(f"Unsupported deep_learning.loss: {loss_name}")
 
 
-def _predict_probs(model, x_array: np.ndarray, batch_size: int, device) -> np.ndarray:
-    torch, _, _, DataLoader, TensorDataset = _require_torch()
+def _autocast(torch, device, enabled: bool):
+    """float16 autocast on CUDA when enabled; a no-op context elsewhere."""
+    if enabled and torch.device(device).type == "cuda":
+        return torch.autocast(device_type="cuda", dtype=torch.float16)
+    return contextlib.nullcontext()
+
+
+def _predict_logits(model, x, batch_size: int, device, amp: bool = False):
+    """Float32 logits on `device`; `x` is a numpy array (moved per batch) or a tensor already on device."""
+    torch, _, _, _, _ = _require_torch()
     model.eval()
-    loader = DataLoader(TensorDataset(torch.from_numpy(x_array)), batch_size=batch_size, shuffle=False)
     outputs = []
-    with torch.no_grad():
-        for (xb,) in loader:
-            logits = model(xb.to(device))
-            outputs.append(torch.sigmoid(logits).cpu().numpy())
-    return np.concatenate(outputs, axis=0).astype(np.float64)
+    with torch.no_grad(), _autocast(torch, device, amp):
+        for start in range(0, len(x), batch_size):
+            xb = x[start: start + batch_size]
+            if isinstance(xb, np.ndarray):
+                xb = torch.from_numpy(np.ascontiguousarray(xb)).to(device)
+            outputs.append(model(xb).float())
+    return torch.cat(outputs, dim=0)
+
+
+def _predict_probs(model, x_array, batch_size: int, device, amp: bool = False) -> np.ndarray:
+    torch, _, _, _, _ = _require_torch()
+    logits = _predict_logits(model, x_array, batch_size, device, amp)
+    return torch.sigmoid(logits).cpu().numpy().astype(np.float64)
 
 
 class TorchEstimator:
@@ -158,9 +174,17 @@ class TorchEstimator:
         optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             optimizer, mode="max", factor=0.5, patience=max(2, patience // 3))
-        train_loader = DataLoader(
-            TensorDataset(torch.from_numpy(x_in_tr), torch.from_numpy(y_in_tr)),
-            batch_size=batch_size, shuffle=True, drop_last=len(x_in_tr) > batch_size)
+        amp = bool(dl_cfg.get("amp", False)) and torch.device(device).type == "cuda"
+        scaler = torch.amp.GradScaler("cuda", enabled=amp)
+
+        # Inner-train / inner-val live on the device for the whole fit: batches are index slices,
+        # so there is no per-batch host collation or transfer.
+        x_tr_t = torch.from_numpy(x_in_tr).to(device)
+        y_tr_t = torch.from_numpy(y_in_tr).to(device)
+        x_val_t = torch.from_numpy(x_in_val).to(device)
+        y_val_t = torch.from_numpy(y_in_val.astype(np.float32)).to(device)
+        n_train = len(x_tr_t)
+        n_batches = n_train // batch_size if n_train > batch_size else 1  # drop the last partial batch
 
         best_val_ap = -1.0
         best_state = copy.deepcopy(model.state_dict())
@@ -169,30 +193,30 @@ class TorchEstimator:
         rows = []
         for epoch in range(1, max_epochs + 1):
             model.train()
-            running_loss, seen = 0.0, 0
-            for xb, yb in train_loader:
-                xb = xb.to(device)
-                yb = yb.to(device)
+            perm = torch.randperm(n_train).to(device)  # CPU RNG (seeded by seed_everything)
+            running_loss = torch.zeros((), device=device)
+            seen = 0
+            for b in range(n_batches):
+                idx = perm[b * batch_size: (b + 1) * batch_size]
+                xb, yb = x_tr_t[idx], y_tr_t[idx]
                 optimizer.zero_grad(set_to_none=True)
-                logits = model(xb)
-                loss = loss_fn(logits, yb)
-                loss.backward()
+                with _autocast(torch, device, amp):
+                    logits = model(xb)
+                loss = loss_fn(logits.float(), yb)
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
-                optimizer.step()
-                running_loss += float(loss.item()) * len(yb)
-                seen += len(yb)
-            train_loss = running_loss / max(seen, 1)
+                scaler.step(optimizer)
+                scaler.update()
+                running_loss += loss.detach() * len(idx)
+                seen += len(idx)
+            train_loss = float(running_loss.item()) / max(seen, 1)
 
-            model.eval()
-            val_probs = _predict_probs(model, x_in_val, batch_size=batch_size * 2, device=device)
+            # One forward pass over inner-val gives both the loss and the AP.
+            val_logits = _predict_logits(model, x_val_t, batch_size * 2, device, amp)
             with torch.no_grad():
-                val_logits = []
-                for start in range(0, len(x_in_val), batch_size * 2):
-                    xb = torch.from_numpy(x_in_val[start: start + batch_size * 2]).to(device)
-                    val_logits.append(model(xb))
-                val_logits_t = torch.cat(val_logits, dim=0)
-                val_loss = float(loss_fn(
-                    val_logits_t, torch.from_numpy(y_in_val.astype(np.float32)).to(device)).item())
+                val_loss = float(loss_fn(val_logits, y_val_t).item())
+            val_probs = torch.sigmoid(val_logits).cpu().numpy().astype(np.float64)
             val_ap = float(average_precision_score(y_in_val, val_probs))
             scheduler.step(val_ap)
             rows.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss,
@@ -207,6 +231,7 @@ class TorchEstimator:
                 if stale_epochs >= patience:
                     break
 
+        del x_tr_t, y_tr_t, x_val_t, y_val_t  # free device memory before the next fit
         model.load_state_dict(best_state)
         model.eval()
         self.model_ = model
@@ -219,8 +244,10 @@ class TorchEstimator:
         """Sigmoid probability of Target as a 1-D float64 array."""
         if self.model_ is None:
             raise RuntimeError("TorchEstimator is not fitted.")
-        bs = int(self.config["deep_learning"]["batch_size"]) * 2
-        return _predict_probs(self.model_, self._normalize(x), batch_size=bs, device=self.device).ravel()
+        dl_cfg = self.config["deep_learning"]
+        bs = int(dl_cfg["batch_size"]) * 2
+        return _predict_probs(self.model_, self._normalize(x), batch_size=bs, device=self.device,
+                              amp=bool(dl_cfg.get("amp", False))).ravel()
 
     def save(self, path: Path) -> None:
         torch, _, _, _, _ = _require_torch()

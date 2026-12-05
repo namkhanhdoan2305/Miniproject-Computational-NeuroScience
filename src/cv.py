@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import time
 from dataclasses import asdict, dataclass
@@ -30,6 +31,7 @@ FOLD_INFO_COLUMNS = ("fold", "seed", "params", "n_candidates", "n_test", "thresh
 SUBJECT_INFO_COLUMNS = ("subject", "fold", "n_trials", "n_target")
 SEED_STD_METRICS = ("f1_tuned", "balanced_accuracy_tuned", "roc_auc", "average_precision")
 SEED_STRIDE = 1000  # model seed of repeat s is base_seed + SEED_STRIDE * s
+PARTIAL_DIR = "partial"  # per-(fold, seed) checkpoints of an unfinished run
 OOF_COLUMNS = ("trial_index", "subject", "fold", "seed", "y_true", "score", "y_pred", "y_pred_tuned")
 
 
@@ -124,6 +126,10 @@ def config_hash(config: dict, spec: RunSpec, ds: Dataset) -> str:
         payload["deep_learning"] = config["deep_learning"]
     if spec.model == "xdawn_riemann":
         payload["xdawn"] = config["xdawn"]
+    if spec.model == "svm":
+        from .models.svm import resolve_backend
+        if resolve_backend(config) == "cuml":  # sklearn runs keep their earlier hash; cuML runs never reuse them
+            payload["svm_backend"] = "cuml"
     split_path = artifact_dir(config) / "cv_splits.json"
     payload["splits"] = read_json(split_path) if split_path.exists() else None
     return fingerprint(payload)
@@ -173,7 +179,7 @@ def _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device, see
 def _select_candidate(config, model, x, y, in_tr, in_val, k, device, seed_offset=0):
     """Fit every grid candidate on inner-train and keep the best by inner-val AP (ties -> first, NaN = worst).
 
-    Returns (estimator, candidate, n_candidates, total_fit_seconds).
+    Returns (estimator, candidate, n_candidates, total_fit_seconds, inner-val scores of the winner).
     """
     grid = model_grid(config, model.key)
     best = None
@@ -181,11 +187,12 @@ def _select_candidate(config, model, x, y, in_tr, in_val, k, device, seed_offset
     for cand in grid:
         est, seconds = _fit_candidate(config, model, cand, x, y, in_tr, in_val, k, device, seed_offset)
         total += seconds
-        ap = float(average_precision_score(y[in_val], est.score(x[in_val])))
+        s_val = est.score(x[in_val])
+        ap = float(average_precision_score(y[in_val], s_val))
         key = -np.inf if np.isnan(ap) else ap
         if best is None or key > best[0]:
-            best = (key, est, cand)
-    return best[1], best[2], len(grid), total
+            best = (key, est, cand, s_val)
+    return best[1], best[2], len(grid), total, best[3]
 
 
 def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=None, seed_offset=0):
@@ -199,12 +206,12 @@ def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=Non
         groups[train], y[train], float(config["deep_learning"]["val_fraction"]), int(config["seed"]) + k)
     in_tr, in_val = train[in_tr_rel], train[in_val_rel]
     if candidate is None:
-        est, candidate, n_candidates, fit_seconds = _select_candidate(
+        est, candidate, n_candidates, fit_seconds, s_val = _select_candidate(
             config, model, x, y, in_tr, in_val, k, device, seed_offset)
     else:
         est, fit_seconds = _fit_candidate(config, model, candidate, x, y, in_tr, in_val, k, device, seed_offset)
         n_candidates = 1
-    s_val = est.score(x[in_val])
+        s_val = est.score(x[in_val])
     t, val_f1 = tune_threshold(y[in_val], s_val, "f1")
     s_tr = est.score(x[in_tr])
     s_test = est.score(x[test])
@@ -227,8 +234,44 @@ def _run_fold(config, model, x, y, groups, k, train, test, device, candidate=Non
     return est, row, s_test, pred, pred_tuned
 
 
+def _fit_fold_seed(config, model, spec, x, y, groups, k, train, test, device, candidate, seed, run_dir) -> dict:
+    """Run one (fold, seed) and return everything the run summary needs, as a picklable dict."""
+    est, row, s_test, pred, pred_tuned = _run_fold(
+        config, model, x, y, groups, k, train, test, device, candidate, seed * SEED_STRIDE)
+    oof = pd.DataFrame({"trial_index": test, "subject": groups[test], "fold": k, "seed": seed,
+                        "y_true": y[test], "score": s_test, "y_pred": pred, "y_pred_tuned": pred_tuned})
+    subjects = []
+    for subject in np.unique(groups[test]):
+        m = groups[test] == subject
+        subjects.append({"subject": subject, "fold": k, "n_trials": int(m.sum()),
+                         "n_target": int(y[test][m].sum()),
+                         **_metric_row(y[test][m], s_test[m], pred[m], pred_tuned[m])})
+    history = None
+    if model.family == "DL":
+        if seed == 0:  # only the seed-0 model is saved (explain reads it)
+            (run_dir / "models").mkdir(exist_ok=True)
+            est.save(run_dir / "models" / f"fold{k}.pt")
+        hist = est.history.assign(fold=k, seed=seed)
+        history = hist[["fold", "seed", *est.history.columns]]
+    LOGGER.info("%s fold %d seed %d: f1_tuned=%.3f roc_auc=%.3f", spec.run_id, k, seed,
+                row["f1_tuned"], row["roc_auc"])
+    return {"row": row, "oof": oof, "subjects": subjects, "history": history,
+            "n_params": getattr(est, "n_params", None)}
+
+
+def _write_partial(path, part: dict) -> None:
+    """Atomically persist one (fold, seed) result so an interrupted run resumes at the next fold."""
+    temporary = path.with_name(path.name + ".tmp")
+    pd.to_pickle(part, temporary)
+    os.replace(temporary, path)
+
+
 def run_cv(config: dict, ds: Dataset, spec: RunSpec, device: str = "auto", overwrite: bool = False) -> pd.DataFrame:
-    """Run (or resume) one subject-wise CV run and return its one-row summary."""
+    """Run (or resume) one subject-wise CV run and return its one-row summary.
+
+    Each finished (fold, seed) is saved under `partial/`; an interrupted run with the same config hash
+    resumes from there instead of starting over. `partial/` is removed once the run completes.
+    """
     spec.validate()
     model = get_spec(spec.model)
     splits = load_or_create_splits(config, ds)
@@ -238,12 +281,16 @@ def run_cv(config: dict, ds: Dataset, spec: RunSpec, device: str = "auto", overw
     if not overwrite and done_path.exists() and read_json(done_path).get("config_hash") == digest:
         LOGGER.info("Skipping %s: completed run with matching config hash.", spec.run_id)
         return pd.read_csv(run_dir / "metrics.csv")
-    if run_dir.exists():
+    run_json = run_dir / "run.json"
+    resumable = (not overwrite and run_json.exists() and (run_dir / PARTIAL_DIR).is_dir()
+                 and read_json(run_json).get("config_hash") == digest)
+    if run_dir.exists() and not resumable:
         shutil.rmtree(run_dir)
-    run_dir.mkdir(parents=True)
+    partial_dir = run_dir / PARTIAL_DIR
+    partial_dir.mkdir(parents=True, exist_ok=True)
     kind = spec.resolved_input()
-    write_json(run_dir / "run.json", {**asdict(spec), "run_id": spec.run_id, "resolved_input": kind,
-                                      "model_name": model.name, "family": model.family, "config_hash": digest})
+    write_json(run_json, {**asdict(spec), "run_id": spec.run_id, "resolved_input": kind,
+                          "model_name": model.name, "family": model.family, "config_hash": digest})
     started = time.perf_counter()
     x = build_input(ds, kind, spec.align)
     y = np.asarray(ds.y).astype(int)
@@ -254,28 +301,23 @@ def run_cv(config: dict, ds: Dataset, spec: RunSpec, device: str = "auto", overw
     for k, (train, test) in enumerate(splits, start=1):
         candidate = None
         for seed in range(n_rep):
-            est, row, s_test, pred, pred_tuned = _run_fold(
-                config, model, x, y, groups, k, train, test, device, candidate, seed * SEED_STRIDE)
+            part_path = partial_dir / f"fold{k}_seed{seed}.pkl"
+            if part_path.exists():
+                part = pd.read_pickle(part_path)
+                LOGGER.info("%s fold %d seed %d: resumed from saved partial result", spec.run_id, k, seed)
+            else:
+                part = _fit_fold_seed(config, model, spec, x, y, groups, k, train, test, device,
+                                      candidate, seed, run_dir)
+                _write_partial(part_path, part)
+            row = part["row"]
             if seed == 0:
                 candidate = json.loads(row["params"])  # seeds >= 1 reuse the seed-0 choice, no search
-                n_params = getattr(est, "n_params", None)
+                n_params = part["n_params"]
             fold_rows.append(row)
-            oof.append(pd.DataFrame({"trial_index": test, "subject": groups[test], "fold": k, "seed": seed,
-                                     "y_true": y[test], "score": s_test, "y_pred": pred,
-                                     "y_pred_tuned": pred_tuned}))
-            for subject in np.unique(groups[test]):
-                m = groups[test] == subject
-                subject_rows.append({"subject": subject, "fold": k, "n_trials": int(m.sum()),
-                                     "n_target": int(y[test][m].sum()),
-                                     **_metric_row(y[test][m], s_test[m], pred[m], pred_tuned[m])})
-            if model.family == "DL":
-                if seed == 0:  # only the seed-0 model is saved (explain reads it)
-                    (run_dir / "models").mkdir(exist_ok=True)
-                    est.save(run_dir / "models" / f"fold{k}.pt")
-                hist = est.history.assign(fold=k, seed=seed)
-                histories.append(hist[["fold", "seed", *est.history.columns]])
-            LOGGER.info("%s fold %d seed %d: f1_tuned=%.3f roc_auc=%.3f", spec.run_id, k, seed,
-                        row["f1_tuned"], row["roc_auc"])
+            oof.append(part["oof"])
+            subject_rows.extend(part["subjects"])
+            if part["history"] is not None:
+                histories.append(part["history"])
 
     folds = pd.DataFrame(fold_rows, columns=[*FOLD_INFO_COLUMNS, *METRICS, *TUNED_COLUMNS])
     folds.to_csv(run_dir / "metrics_per_fold.csv", index=False)
@@ -304,5 +346,6 @@ def run_cv(config: dict, ds: Dataset, spec: RunSpec, device: str = "auto", overw
     result = pd.DataFrame([summary])
     result.to_csv(run_dir / "metrics.csv", index=False)
     write_json(done_path, {"config_hash": digest, "run_id": spec.run_id,
-                           "seconds": float(time.perf_counter() - started)})
+                           "seconds": float(time.perf_counter() - started)})  # this session only
+    shutil.rmtree(partial_dir, ignore_errors=True)
     return result
