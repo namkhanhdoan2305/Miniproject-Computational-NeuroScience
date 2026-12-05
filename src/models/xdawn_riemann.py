@@ -29,12 +29,6 @@ def _spd_pow(mat, power):
     return (eigvecs * (eigvals ** power)) @ eigvecs.T
 
 
-def _spd_log(mat):
-    eigvals, eigvecs = eigh(0.5 * (mat + mat.T))
-    eigvals = np.maximum(eigvals, 1e-10)
-    return (eigvecs * np.log(eigvals)) @ eigvecs.T
-
-
 def _spd_exp(mat):
     eigvals, eigvecs = eigh(0.5 * (mat + mat.T))
     eigvals = np.clip(eigvals, -30.0, 30.0)

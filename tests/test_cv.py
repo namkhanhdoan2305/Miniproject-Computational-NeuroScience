@@ -67,7 +67,7 @@ class CVTests(unittest.TestCase):
         run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
         stamp = (self.root / "runs/lda/done.json").stat().st_mtime_ns
         self.config["training"]["n_jobs"] = 7
-        self.config["training"]["save_fold_models"] = not self.config["training"].get("save_fold_models", True)
+        self.config["training"]["device"] = "cpu"
         run_cv(self.config, self.ds, RunSpec("lda"), device="cpu")
         self.assertEqual(stamp, (self.root / "runs/lda/done.json").stat().st_mtime_ns)
         self.config["preprocessing"]["l_freq"] = 1.0

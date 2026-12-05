@@ -95,7 +95,7 @@ def _dataset_fingerprint(ds: Dataset) -> dict:
     return {"n_trials": int(len(ds.y)), "epochs_shape": list(ds.epochs.shape), "y_groups_sha256": digest.hexdigest()}
 
 
-RUNTIME_TRAINING_KEYS = ("n_jobs", "device", "save_fold_models", "diagnostics")  # do not affect results
+RUNTIME_TRAINING_KEYS = ("n_jobs", "device", "save_fold_models", "diagnostics")  # never hashed (last two: retired keys)
 
 
 def n_seeds(config: dict, model_key: str) -> int:

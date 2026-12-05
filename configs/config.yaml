@@ -67,13 +67,7 @@ training:
   logistic_c: 1.0
   rf_estimators: 300
   rf_min_samples_leaf: 2
-  save_fold_models: true
   max_iter: 2000
-  diagnostics:
-    enabled: true
-    # Nested whole-subject subsets inside the first outer training fold.
-    fractions: [0.33, 0.66, 1.0]
-    logistic_max_iter: 300
 qc:
   enabled: true
   # Detailed raw/filtered/ICA QC for these subjects while raw files still exist.
