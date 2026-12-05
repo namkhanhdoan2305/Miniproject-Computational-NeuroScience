@@ -162,6 +162,7 @@ def show_dataset_summary(artifacts):
           f"Standard: {len(y) - n_target}\nTarget: {n_target} ({n_target / max(len(y), 1):.1%})\n"
           f"Channels: {len(channels)}\nSampling rate: {meta.get('sfreq', 'n/a')} Hz\n"
           f"Epoch array shape: {tuple(meta.get('shape', []))}")
+    _ensure_descriptive_figures(root)
     _figures(root, ["dataset_overview.png", "processed_trial_examples.png", "grand_average_erp.png", "erp_sub01_check.png"])
     qc = sorted(root.glob("qc/*/*.png")) + sorted(root.glob("qc/*/*/*.png"))
     if qc:
@@ -180,5 +181,62 @@ def show_feature_summary(artifacts):
     names = np.load(root / "feature_names.npy", allow_pickle=False)
     shape = info.get("shape", [None, len(names)])
     print(f"Feature matrix: {shape[0]} trials x {shape[1]} features")
-    print("Examples:", ", ".join(map(str, names[:5])))
+    from IPython.display import display
+    from .features import load_features
+    x, y, _, names, _ = load_features(root)
+    table = feature_separability(np.asarray(x), np.asarray(y), names)
+    groups = table.groupby("group").agg(n_features=("feature", "size"), max_abs_auc_minus_half=("auc_distance", "max"))
+    print("\nFeature groups (best |AUC - 0.5| of a single feature, all trials pooled; descriptive only, "
+          "never used for model selection):")
+    display(groups.sort_values("max_abs_auc_minus_half", ascending=False).round(3))
+    print("Top 15 single features separating Target from Standard (AUC > 0.5: larger for Target):")
+    display(table.head(15)[["feature", "group", "auc"]].round(3).reset_index(drop=True))
+    if not (root / "feature_distributions.png").exists():
+        from .common import load_config
+        from .visualize import plot_distributions
+        try:
+            plot_distributions(root, load_config()["visualization"])
+        except ValueError as exc:  # configured features missing (e.g. a reduced feature set)
+            print(f"feature_distributions.png skipped: {exc}")
     _figures(root, ["feature_distributions.png"])
+
+
+FEATURE_GROUPS = (("p300_", "P300 window"), ("log10_power_", "band power"), ("wavelet", "wavelet"),
+                  ("entropy", "entropy"))
+
+
+def feature_group(name: str) -> str:
+    """Coarse family of a '<channel>__<suffix>' feature name."""
+    suffix = str(name).split("__", 1)[-1]
+    for key, label in FEATURE_GROUPS:
+        if suffix.startswith(key) or key in suffix:
+            return label
+    return "statistical"
+
+
+def feature_separability(x: np.ndarray, y: np.ndarray, names) -> pd.DataFrame:
+    """Per-feature ROC-AUC of Target vs Standard (Mann-Whitney ranks), sorted by |AUC - 0.5|."""
+    from scipy.stats import rankdata
+    y = np.asarray(y).astype(bool)
+    n1, n0 = int(y.sum()), int((~y).sum())
+    ranks = rankdata(np.nan_to_num(np.asarray(x, dtype=np.float64)), axis=0)
+    auc = (ranks[y].sum(axis=0) - n1 * (n1 + 1) / 2) / max(n1 * n0, 1)
+    table = pd.DataFrame({"feature": [str(n) for n in names], "auc": auc})
+    table["group"] = table.feature.map(feature_group)
+    table["auc_distance"] = (table.auc - 0.5).abs()
+    return table.sort_values("auc_distance", ascending=False, kind="stable").reset_index(drop=True)
+
+
+def _ensure_descriptive_figures(root: Path) -> None:
+    """Draw the dataset overview and grand-average ERP now if src.mapping has not produced them yet."""
+    if (root / "dataset_overview.png").exists() and (root / "grand_average_erp.png").exists():
+        return
+    from .common import load_config
+    from .data_overview import export_data_overview
+    from .visualize import plot_erp
+    config = load_config()
+    p300 = tuple(config["features"]["p300_window"])
+    if not (root / "dataset_overview.png").exists():
+        export_data_overview(root, p300)
+    if not (root / "grand_average_erp.png").exists():
+        plot_erp(root, root / "grand_average_erp.png", config["visualization"]["channels"], p300)

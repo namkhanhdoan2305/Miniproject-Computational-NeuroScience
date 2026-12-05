@@ -133,3 +133,21 @@ class NotebookTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FeatureSeparabilityTests(unittest.TestCase):
+    def test_auc_matches_sklearn_and_groups_are_named(self):
+        import numpy as np
+        from sklearn.metrics import roc_auc_score
+
+        from src.notebook import feature_group, feature_separability
+        rng = np.random.default_rng(0)
+        x = rng.normal(size=(400, 3))
+        y = (rng.random(400) < 0.2).astype(int)
+        x[:, 1] += y
+        names = ["a__p300_mean_uv", "b__log10_power_theta", "c__kurtosis"]
+        table = feature_separability(x, y, names).set_index("feature")
+        for j, n in enumerate(names):
+            self.assertAlmostEqual(table.loc[n, "auc"], roc_auc_score(y, x[:, j]), places=10)
+        self.assertEqual(feature_separability(x, y, names).feature[0], "b__log10_power_theta")
+        self.assertEqual([feature_group(n) for n in names], ["P300 window", "band power", "statistical"])
