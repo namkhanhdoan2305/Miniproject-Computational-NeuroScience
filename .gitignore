@@ -15,6 +15,9 @@ reports/
 output/
 tmp/
 *.pdf
+!Bao_Cao_Miniproject_Tinh_Toan_Than_Kinh.pdf
+VSCode Compatible URL.txt
+đề bài.txt
 # Internal design notes
 docs/superpowers/
 .superpowers/

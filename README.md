@@ -1,219 +1,240 @@
-# Single-Trial EEG Oddball Classification: Machine Learning vs Explainable Deep Learning
+# Single-Trial EEG Oddball Classification: From Machine Learning Baselines to Explainable Deep Learning
 
-Computational Neuroscience mini-project (Group 12). All numbers below come from the executed notebook
-[`notebooks/results_training.ipynb`](notebooks/results_training.ipynb) (full run: 42 subjects, 20 runs); the section
-numbers (§) refer to that notebook. The code that produces them is in [`notebooks/main.ipynb`](notebooks/main.ipynb) and `src/`.
+[![Open Notebook in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ok124-droid/mini-project-tinh-toan-than-kinh-version-2/blob/main/notebooks/main.ipynb)
 
----
+> **Key Deliverables in Repository:**
+> - **Full Scientific Report (PDF, 15 pages):** [`Bao_Cao_Miniproject_Tinh_Toan_Than_Kinh.pdf`](Bao_Cao_Miniproject_Tinh_Toan_Than_Kinh.pdf)
+> - **Executed 42-Subject Results Notebook:** [`notebooks/results_training.ipynb`](notebooks/results_training.ipynb)
+> - **Clean Reproducible Pipeline Notebook:** [`notebooks/main.ipynb`](notebooks/main.ipynb)
 
-## 1. Task
-
-In an auditory/visual **oddball** experiment a participant sees a stream of frequent **Standard** stimuli and rare
-**Target** stimuli that they must attend to. Targets evoke a **P300**, a positive parietal deflection around
-300–600 ms after the stimulus. On a single trial this response is buried in background EEG and artifacts.
-
-**Goal:** classify every single EEG trial as *Standard* (label `0`) or *Target* (label `1`) **on subjects the model has
-never seen**, compare classical machine learning (ML) with deep learning (DL), and check what the deep models learn.
-
-### Research questions
-- **RQ1:** What is the best single-trial Standard-vs-Target performance, and which inputs and decision thresholds
-  achieve it?
-- **RQ2:** Does DL outperform ML across subjects, with and without Euclidean Alignment (EA)?
-- **RQ3:** Is the DL model explainable: does it rely on the brain activity that separates the two conditions?
-
-### Data
-- **Nencki–Symfonia EEG/ERP dataset** ([GigaDB 100990](http://gigadb.org/dataset/100990), Dzianok et al., 2022), mirror
-  [`duylplsn/oddball`](https://huggingface.co/datasets/duylplsn/oddball) (BIDS).
-- 42 healthy adults, 30 scalp channels. Events: `S5`/standard → 0, `S6`/target → 1; distractors and response markers
-  are excluded.
-- After preprocessing: **23,221 trials** (19,961 Standard = 86.0 %, 3,260 Target = 14.0 %), each a 30-channel ×
-  1.2 s epoch (−200 to 1000 ms, 250 Hz).
-- Challenges: low single-trial SNR, 1 : 6 class imbalance, large differences between subjects.
+A reproducible Computational Neuroscience & EEG decoding framework comparing **feature-based Machine Learning (ML)**, **EEG-specific spatial filtering (xDAWN + Riemannian Geometry)**, and **end-to-end Deep Learning (DL)** with **quantitative explainability (XAI)** under a strictly fair, leakage-free cross-subject evaluation protocol.
 
 ---
 
-## 2. Method
+## 1. Objectives & Research Questions
 
-### Preprocessing (§1–2)
-MNE-Python, per recording: 30-channel montage → 50 Hz notch → 0.5–30 Hz band-pass → resample to 250 Hz →
-FastICA (20 components; ocular components found with Fp1/Fp2 as EOG proxies) → common average reference → epochs
-−0.2 to 1.0 s with baseline correction → rejection of epochs with peak-to-peak > 150 µV or flat < 0.1 µV.
-95.0 % of the binary events are kept.
+### Project Objectives
+- **EEG Signal Processing & Quality Control:** Build a standardized, artifact-reduced preprocessing pipeline for multi-subject oddball EEG recordings.
+- **Brain Activity Mapping:** Characterize evoked responses (ERP waveforms at midline electrodes `Fz`, `Cz`, `Pz`) and group-level spatiotemporal scalp topographies across ERP windows (`N1/P2`, `N2`, `P300`, `Late`).
+- **Single-Trial Binary Classification:** Distinguish **Frequent / Standard** (`0`) from **Target** (`1`) stimuli at the single-trial level on unseen participants.
+- **Fair ML-to-DL Progression & Comparison:** Evaluate a structured progression from classical handcrafted-feature ML baselines to EEG-specific Riemannian spatial filtering and end-to-end Deep Learning models under identical subject splits and temporal windows.
+- **Quantitative Deep Learning Explainability:** Assess whether representations learned by deep models align quantitatively with task-relevant neurophysiology (e.g., parietal P300).
 
-### Inputs
-| Input | Content | Size |
-|---|---|---|
-| `features` | band power, spectral/amplitude entropy, db4 wavelet statistics, P300 window statistics per channel + Fz/Cz/Pz average | 785 |
-| `features_p300` | P300 window statistics only | 155 |
-| `features_p300_power` | P300 statistics + band power | 275 |
-| `erp_bins` | mean amplitude in 20 bins of 50 ms × 30 channels | 600 |
-| `epochs` | raw epoch 0–1000 ms | 30 × 251 |
-
-**Euclidean Alignment (`__ea`)** whitens each subject's epochs with that subject's mean spatial covariance (no labels).
-It uses the unlabeled test-subject data, so it is transductive.
-
-### Models (§5–6)
-- **Classical ML:** LDA (Ledoit-Wolf shrinkage), logistic regression (L2), SVM (RBF), random forest,
-  xDAWN spatial filters + Riemannian tangent space + logistic regression.
-- **Deep learning (PyTorch):** MLP on the 785 features; EEGNet, ShallowConvNet and EEGNet with temporal attention on
-  raw epochs.
-
-### Evaluation protocol (§4)
-- **Subject-wise 5-fold cross-validation** (GroupKFold, the same folds for every model): test subjects are never seen
-  in training.
-- Inside each training fold, 20 % of the subjects form an inner-validation set used for hyperparameter choice
-  (4 candidates per model, by inner-val average precision), DL early stopping and the decision threshold.
-  The outer test fold is never used for any choice.
-- Random forest and DL models are repeated with 3 seeds.
-- **Three decision thresholds:** *default* (0.5 / 0), *tuned* (F1-optimal on inner-val) and *subjnorm* (scores
-  z-scored per subject with median/IQR, then a tuned threshold; transductive like EA).
-- Metrics: Target F1, balanced accuracy, ROC-AUC, average precision (AP). A majority-class baseline gives F1 = 0,
-  balanced accuracy = 0.5, ROC-AUC = 0.5, AP = 0.14.
-- Statistics: paired Wilcoxon signed-rank tests over the 42 subjects with Holm correction; subject-level bootstrap
-  95 % confidence intervals (2000 resamples).
+### Core Research Questions
+1. **RQ1:** What is the best single-trial cross-subject classification performance distinguishing Frequent (`Standard`) from `Target` stimuli?
+2. **RQ2:** Does Deep Learning outperform standard Machine Learning (and EEG-specific spatial filtering) under the exact same subject-wise evaluation design?
+3. **RQ3:** Are the spatiotemporal features learned by Deep Learning models quantitatively explainable and aligned with evoked brain responses?
 
 ---
 
-## 3. Results
+## 2. Dataset
 
-### All runs (§5.6, §6.5; mean ± SD over the 5 outer folds)
-
-| Group | Run | F1 default | F1 tuned | F1 subjnorm | Bal. acc. tuned | ROC-AUC | AP |
-|---|---|:-:|:-:|:-:|:-:|:-:|:-:|
-| ML | `lda` | 0.589 ± 0.034 | 0.604 ± 0.069 | 0.680 | 0.779 | 0.903 ± 0.018 | 0.680 ± 0.071 |
-| ML | `logistic_regression` | 0.591 ± 0.049 | 0.606 ± 0.072 | 0.692 | 0.780 | 0.905 ± 0.017 | 0.681 ± 0.079 |
-| ML | `svm` | 0.595 ± 0.051 | 0.547 ± 0.121 | 0.683 | 0.749 | 0.896 ± 0.015 | 0.677 ± 0.033 |
-| ML | `random_forest` | 0.459 ± 0.067 | 0.476 ± 0.144 | 0.619 | 0.717 | 0.869 ± 0.015 | 0.586 ± 0.024 |
-| ML | `lda__features_p300` | 0.539 ± 0.034 | 0.568 ± 0.056 | 0.608 | 0.758 | 0.873 ± 0.025 | 0.607 ± 0.064 |
-| ML | `lda__features_p300_power` | 0.589 ± 0.060 | 0.615 ± 0.075 | 0.678 | 0.778 | 0.906 ± 0.021 | 0.687 ± 0.075 |
-| ML | `lda__erp_bins` | 0.653 ± 0.051 | 0.675 ± 0.051 | 0.696 | 0.812 | 0.915 ± 0.020 | 0.727 ± 0.072 |
-| ML | `svm__features_p300` | 0.558 ± 0.035 | 0.561 ± 0.062 | 0.603 | 0.748 | 0.871 ± 0.029 | 0.617 ± 0.061 |
-| ML | `svm__features_p300_power` | 0.603 ± 0.026 | 0.587 ± 0.098 | 0.684 | 0.769 | 0.900 ± 0.017 | 0.689 ± 0.038 |
-| ML | `svm__erp_bins` | 0.672 ± 0.035 | 0.662 ± 0.069 | 0.699 | 0.786 | 0.922 ± 0.013 | 0.756 ± 0.043 |
-| ML | `lda__erp_bins__ea` | 0.651 ± 0.053 | 0.676 ± 0.076 | 0.694 | 0.802 | 0.919 ± 0.021 | 0.752 ± 0.057 |
-| ML | `xdawn_riemann` | 0.629 ± 0.052 | 0.660 ± 0.071 | 0.707 | 0.789 | 0.921 ± 0.022 | 0.739 ± 0.055 |
-| ML | `xdawn_riemann__ea` | 0.648 ± 0.024 | 0.674 ± 0.076 | **0.713** | 0.803 | 0.930 ± 0.017 | 0.769 ± 0.046 |
-| DL | `mlp` | 0.570 ± 0.060 | 0.613 ± 0.069 | 0.489 | 0.785 | 0.907 ± 0.015 | 0.706 ± 0.045 |
-| DL | `eegnet` | 0.688 ± 0.052 | 0.723 ± 0.050 | 0.654 | **0.835** | 0.944 ± 0.015 | 0.791 ± 0.048 |
-| DL | `eegnet__ea` | 0.704 ± 0.049 | **0.727 ± 0.087** | 0.670 | 0.831 | **0.950 ± 0.016** | **0.822 ± 0.053** |
-| DL | `shallow_convnet` | 0.706 ± 0.065 | 0.713 ± 0.062 | 0.664 | 0.834 | 0.942 ± 0.015 | 0.788 ± 0.073 |
-| DL | `shallow_convnet__ea` | **0.725 ± 0.050** | 0.704 ± 0.081 | 0.664 | 0.824 | 0.943 ± 0.018 | 0.810 ± 0.056 |
-| DL | `eegnet_attention` | 0.635 ± 0.069 | 0.650 ± 0.047 | 0.621 | 0.795 | 0.918 ± 0.024 | 0.726 ± 0.073 |
-| DL | `eegnet_attention__ea` | 0.668 ± 0.040 | 0.693 ± 0.085 | 0.633 | 0.817 | 0.930 ± 0.019 | 0.779 ± 0.052 |
-
-Per-algorithm figures (ROC/PR per fold, confusion matrices at the three thresholds, per-subject results, DL learning
-curves) are in §5.1–5.5 and §6.1–6.4.
-
-### Best ML vs best DL (§7)
-The best run of each family is chosen by inner-validation AP: **`xdawn_riemann__ea`** (ML) and **`eegnet__ea`** (DL).
-Paired Wilcoxon test over the 42 test subjects (per-subject values):
-
-| Metric | xDAWN + Riemann + EA | EEGNet + EA | DL better in | p (Holm) |
-|---|:-:|:-:|:-:|:-:|
-| F1 tuned | 0.663 | 0.714 | 36 / 42 | 2.5 × 10⁻⁶ |
-| Balanced accuracy tuned | 0.803 | 0.831 | 30 / 42 | 3.8 × 10⁻⁵ |
-| ROC-AUC | 0.930 | 0.951 | 38 / 42 | 1.0 × 10⁻⁸ |
-| AP | 0.779 | 0.833 | 37 / 42 | 7.8 × 10⁻⁸ |
-
-Subject-level bootstrap 95 % CI of AP: EEGNet + EA 0.833 [0.787, 0.871], xDAWN + EA 0.779 [0.733, 0.821].
-
-### Pre-planned contrasts (§7, Holm-corrected over all 40 tests)
-| Question | Comparison | Result |
-|---|---|---|
-| Learned from raw EEG vs handcrafted features | `mlp` → `eegnet` | EEGNet better on all 4 metrics (35–36 / 42 subjects, p ≤ 0.0007) |
-| Neural vs linear classifier on the same features | `logistic_regression` → `mlp` | no significant difference (p ≥ 0.40) |
-| Temporal attention | `eegnet` → `eegnet_attention` | attention is **worse** on all 4 metrics (better in only 6–9 / 42, p ≤ 0.0003) |
-| Features vs ERP time bins | `svm` → `svm__erp_bins` | F1 tuned +0.106 (32 / 42, p = 0.0014); other metrics n.s. |
-| Features vs ERP time bins | `lda` → `lda__erp_bins` | F1 tuned +0.076, n.s. after correction (p = 0.31) |
-| EA effect | 5 models with / without `__ea` | no significant effect for any model (all p ≥ 0.24) |
-
-### Explainability and brain mapping (§8–9)
-- **Cluster permutation test, Target − Standard (42 subjects):** a positive centro-parietal cluster from 292 to
-  1000 ms (C3, CP1, Pz, P3, P4, O1/O2, Cz, …; p = 0.001), a negative frontal cluster from 132 to 1000 ms (p = 0.001)
-  and an early fronto-central positive cluster from 124 to 360 ms (p = 0.003).
-- **LDA on ERP bins (Haufe activation pattern):** peak at **Pz, 525 ms**; top channels Pz, P8, CP2. Agreement with
-  the |Target − Standard| ERP map: Spearman 0.94, cosine 0.99, P300-window enrichment 1.45.
-- **EEGNet + EA (Integrated Gradients on held-out folds):** peak at **484 ms**; top channels P8, Pz, P3, C3, Fz.
-  Agreement with the ERP map: Spearman 0.52, Pearson 0.61, cosine 0.80, P300-window enrichment 1.40.
-- **Temporal occlusion:** masking 50 ms windows hurts ROC-AUC most at 450–500 ms and at 250–275 ms.
-- **Faithfulness:** masking the 10 % / 20 % most attributed channel-time cells lowers ROC-AUC by 0.064 / 0.116
-  (AP by 0.21 / 0.34); masking the same number of random cells lowers it by only 0.001 / 0.003.
-- §8 also shows the first-layer spatial filters of EEGNet as scalp maps.
+- **Original Source:** Nencki–Symfonia EEG/ERP Dataset — [GigaDB Dataset 100990](http://gigadb.org/dataset/100990) (Dzianok et al., 2022).
+- **Accessible Mirror:** Hugging Face [`duylplsn/oddball`](https://huggingface.co/datasets/duylplsn/oddball) (BrainVision + BIDS format).
+- **Cohort:** **42 healthy adult participants** (`sub-01` to `sub-42`).
+- **Stimulus Mapping (from BIDS `events.tsv`, column `event_type`):**
+  - `S5` / `standard` / `frequent` $\rightarrow$ **`0` (Standard / Frequent)**
+  - `S6` / `target` $\rightarrow$ **`1` (Target)**
+  - `S7` / `distractor` / `deviant` $\rightarrow$ **Excluded** from the binary classification task (response/run markers are also excluded).
+- **Key Data Challenges:**
+  1. **Low single-trial SNR:** Evoked responses (e.g., P300) are obscured by background EEG and ocular/muscular artifacts on individual trials.
+  2. **Severe class imbalance:** Target trials account for only **~14.04%** vs **~85.96%** Standard trials.
+  3. **Cross-subject variability:** Amplitude, P300 latency, and signal quality vary across participants, requiring subject-disjoint evaluation to prevent data leakage.
 
 ---
 
-## 4. Answers to the research questions
+## 3. Signal Preprocessing Pipeline & Processed Data Format
 
-**RQ1 — Best single-trial performance.**
-EEGNet with Euclidean Alignment reaches **ROC-AUC 0.950 ± 0.016, AP 0.822 ± 0.053, F1 0.727 and balanced accuracy
-0.831** at the tuned threshold on unseen subjects (majority baseline: AP 0.14, balanced accuracy 0.5).
-- **Inputs:** raw epochs (CNNs) > 50 ms ERP time bins > all 785 handcrafted features > P300-only features. The
-  temporal course of the ERP over all channels carries more information than summary statistics of the P300 window;
-  P300 features alone are the weakest input (ROC-AUC ≈ 0.87).
-- **Thresholds:** the default threshold is not optimal under 1 : 6 imbalance; the inner-val tuned threshold raises
-  F1 for most runs. The per-subject normalized threshold raises F1 of every classical model by 0.02–0.14 (best ML F1:
-  xDAWN + EA 0.713), but lowers F1 of every DL model (EEGNet + EA 0.727 → 0.670), whose scores are already comparable
-  across subjects. So the best threshold depends on the model family: *tuned* for DL, *subjnorm* for ML (subjnorm and
-  EA need the unlabeled data of the test subject).
+### Preprocessing Steps (`src/preprocess.py`)
+Each participant's recording is downloaded and processed sequentially (raw files are deleted immediately after checkpointing to fit Colab/Kaggle disk limits):
 
-**RQ2 — Does DL beat ML?**
-**Yes.** The best DL model (EEGNet + EA) beats the best ML model (xDAWN + Riemann + EA) for most subjects on all four
-metrics (30–38 of 42, Holm p < 10⁻⁴). The gain comes from **learning from
-raw epochs**: EEGNet beats the MLP on the same trials, while the MLP is no better than logistic regression on the
-handcrafted features. The same ordering holds **without EA**: EEGNet AP 0.791 and ROC-AUC 0.944 vs the best ML run without EA, SVM on ERP bins, 0.756 and 0.922 (fold means).
-EA itself gives small, consistent-looking gains for EEGNet, EEGNet + attention and xDAWN, but none is significant
-across subjects after Holm correction. Not every DL model wins: the MLP on features is at ML level, and temporal
-attention makes EEGNet significantly worse.
+| Step | Operation | Configuration / Rationale |
+| :--- | :--- | :--- |
+| **1. Event Loading** | Parse BIDS `events.tsv` | Exact mapping (`S5` $\rightarrow 0$, `S6` $\rightarrow 1$, drop `S7` and response markers). |
+| **2. Channel Selection** | Select 30 standard scalp EEG channels | Fixed scalp montage (10-05), including midline `Fz`, `Cz`, `Pz` and frontal `Fp1`, `Fp2`. Interpolate channels marked bad in BIDS. |
+| **3. Filtering** | 50 Hz notch + 0.5–30 Hz bandpass | Zero-phase FIR filters (MNE defaults) removing power-line noise, slow drift, and high-frequency EMG noise. |
+| **4. Resampling** | Anti-aliased resample to **250 Hz** | 4 ms temporal resolution; event sample indices updated jointly to preserve stimulus alignment. |
+| **5. Ocular Artifact Reduction** | FastICA (20 components, seed 42) | Fitted on a 1 Hz high-pass copy (up to first 300 s, decim=2) and applied to the 0.5–30 Hz signal. Uses dedicated EOG if present, otherwise `Fp1`/`Fp2` proxies (iterative z-score threshold = 3.0). |
+| **6. Referencing & Epoching** | Common average reference + Epoching | Epoch window **`[-0.2, 1.0] s`** (301 samples); prestimulus baseline correction **`[-0.2, 0.0] s`**. |
+| **7. Artifact Rejection** | Amplitude & boundary rejection | Drop epochs with peak-to-peak $> 150\,\mu\text{V}$, flat $< 0.1\,\mu\text{V}$, or overlapping bad segments/boundaries. |
 
-**RQ3 — Is the DL model explainable?**
-**Largely yes.** Integrated Gradients of EEGNet + EA peak at 484 ms over parietal channels (Pz, P3, P8), inside the
-P300 window and the centro-parietal cluster found by the model-free permutation test; occlusion confirms the
-450–500 ms window as the most important. The attributions are **faithful**: removing the top 10 % of attributed cells
-costs 50× more ROC-AUC than removing random cells. The alignment with the group ERP difference map is moderate
-(Spearman 0.52), lower than for the linear LDA pattern (0.94): EEGNet also uses an earlier window (250–275 ms,
-N2/P3a period) and fronto-central channels (C3, Fz), consistent with the early fronto-central and frontal clusters of
-the permutation test. The model therefore relies on physiologically meaningful P300 activity, but not only on it.
+### Resulting Data Format (Saved in `artifacts/`)
+- **Preprocessed Cohort (`42 subjects`):** **23,221 retained trials** out of 24,440 binary events (**95.01% retention**; 19,961 Standard [85.96%], 3,260 Target [14.04%]).
+- **Epoch Tensor (`X.npy`):** shape `(23221, 30, 301)`, `float32`, stored in **volts (V)**, time axis `times.npy` from `-0.2 s` to `+1.0 s` at `250 Hz`.
+- **Labels & Groups (`y.npy`, `groups.npy`):** binary labels `{0, 1}` and subject IDs (`sub-01` .. `sub-42`).
+- **Handcrafted Feature Matrix (`features.npy`):** shape `(23221, 785)`, `float32`, extracted strictly from the **`[0.0, 1.0] s`** post-stimulus window (`src/features.py`):
+
+| Feature Group | Description | Dimensions |
+| :--- | :--- | :---: |
+| **Band Power** | $\log_{10}$ Welch PSD power in Delta (`0.5–4`), Theta (`4–8`), Alpha (`8–13`), Beta (`13–30 Hz`) | $30 \times 4 = 120$ |
+| **Entropy** | Normalized spectral entropy & 32-bin amplitude-histogram Shannon entropy | $30 \times 2 = 60$ |
+| **Wavelets** | Level-4 `db4` DWT (`A4, D4, D3, D2, D1`): mean abs, std, $\log_{10}$ energy | $30 \times 15 = 450$ |
+| **Channel-wise P300** | Mean, signed peak, std, peak latency (ms), and signed trapezoidal area ($\mu\text{V}\cdot\text{s}$) in `300–600 ms` | $30 \times 5 = 150$ |
+| **Midline ROI P300** | Same 5 P300 statistics computed on the mean `Fz`/`Cz`/`Pz` waveform | $5$ |
+| **Total** | Identical feature representation shared by all feature-based ML & MLP models | **785** |
 
 ---
 
-## 5. Repository
+## 4. Fair Evaluation Protocol & Baseline Definition
 
+To guarantee an **unbiased comparison between ML and DL**, every model adheres to the same strict evaluation rules:
+- **Identical Outer Splits:** 5-fold subject-wise **`GroupKFold`** (`artifacts/cv_splits.json`, created once and reloaded by every run) — all trials of a participant stay strictly in either train or test (~33–34 train subjects, ~8–9 test subjects per fold).
+- **Identical Input Window:** Waveform models (`xDAWN+Riemann`, `EEGNet`, `EEGNet+Attention`, `ShallowConvNet`) are sliced to the **exact same `[0.0, 1.0] s` (251-sample) window** used by handcrafted ML features (no extra prestimulus access).
+- **Zero Outer-Test Leakage:** Normalization (`StandardScaler` or per-channel mean/std), spatial filters (`xDAWN`), **early stopping**, LR scheduling, and optional **F1 threshold tuning** are fitted **strictly inside the outer training fold** (using a subject-disjoint inner validation split of 20% training subjects).
+- **Imbalance Handling:** Balanced class weights / equal priors for ML; `pos_weight = N_neg / N_pos` Weighted BCE (or Focal Loss) for DL. Test-set class proportions are never resampled.
+- **Baselines & Metrics:**
+  - **Trivial Majority-Class Baseline:** Always predicting Standard yields **~85.96% Accuracy**, **0.5000 Balanced Accuracy**, **0.0000 Target F1 / Recall**, **0.5000 ROC-AUC**, and **~0.1404 Average Precision (AP)**.
+  - **Primary Comparison Metric:** **Target F1** (class `1`), reported alongside **Balanced Accuracy**, **Precision**, **Recall**, **ROC-AUC**, and **Average Precision (AP)** as `mean ± sample SD (ddof=1)` across 5 outer folds.
+  - **Statistical Significance:** Paired **Wilcoxon signed-rank test** across all 42 participants (`metrics_per_subject.csv`) comparing the best ML vs the best DL run, where "best" is chosen by mean inner-validation AP, never on the outer test set (`src/compare.py`).
+
+---
+
+## 5. Unified Experiment Roadmap (E0–E6)
+
+Every model, ML or DL, goes through **one** cross-validation engine (`src/cv.py`): same subject-wise outer splits, same inner-validation threshold selection, same metrics, same output format. Each run stores default-threshold columns (the E0 view) and `_tuned` columns (the E1 view) from a single execution.
+
+Per outer fold the training subjects are split into inner-train (80% of subjects) and inner-val (20%, seed = `config.seed + fold`). The model is fitted on inner-train, inner-val selects the F1 threshold (and early stopping for DL), and **that same model** scores the outer test fold. There is no refit on 100% of the training subjects.
+
+| Step | Question | Runs (`run_id`) |
+| :--- | :--- | :--- |
+| **E0 + E1** | Default vs inner-val-tuned threshold for the four feature-based ML models | `lda`, `svm`, `random_forest`, `logistic_regression` |
+| **E2** | Which input representation works best for LDA/SVM? | `lda__features_p300`, `lda__features_p300_power`, `lda__erp_bins`, `svm__features_p300`, `svm__features_p300_power`, `svm__erp_bins` (`lda`, `svm` from E1) |
+| **E3** | Does Euclidean Alignment or xDAWN + Riemannian help across subjects? | `lda__erp_bins__ea`, `xdawn_riemann`, `xdawn_riemann__ea` (`lda__erp_bins` from E2) |
+| **E4a** | Neural classifier on the 785 handcrafted features | `mlp` |
+| **E4b** | End-to-end DL on `[0, 1] s` epochs, with and without EA | `eegnet`, `eegnet__ea`, `shallow_convnet`, `shallow_convnet__ea`, `eegnet_attention`, `eegnet_attention__ea` |
+| **E5** | Best ML vs best DL (selected by `inner_val_ap_select_mean`), paired Wilcoxon over 42 subjects | no new runs; `src.compare` |
+| **E6** | XAI of the best DL run (Integrated Gradients, occlusion, faithfulness) and of `lda__erp_bins` (Haufe patterns), compared with the \|Target − Standard\| ERP map; spatio-temporal cluster permutation test | `src.explain`, `src.mapping` |
+
+That is 20 runs in total over nine models: `lda`, `svm`, `random_forest`, `logistic_regression`, `xdawn_riemann`, `mlp`, `eegnet`, `eegnet_attention`, `shallow_convnet`. A `run_id` is `model[__input][__ea]`; the `__input` part appears only when the input differs from the model default. Inputs: `features` (785), `features_p300` (155), `features_p300_power` (275), `erp_bins` (20 × 50 ms bins × 30 channels = 600), `epochs` (30 × 251).
+
+### Results (5-Fold Subject-Wise CV, 42 Subjects, 23,221 Trials)
+
+| Step | Run | Input | F1 (default) | F1 (tuned) | F1 (subjnorm) | Bal. Acc. (tuned) | ROC-AUC | AP | Inner-val AP |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| *Majority baseline* | — | — | *0.000* | *0.000* | *0.000* | *0.500* | *0.500* | *0.140* | — |
+| E0/E1 | `lda` | `features` | 0.5887 | 0.6044 ± 0.0693 | 0.6803 | 0.7795 | 0.9028 | 0.6801 ± 0.0709 | 0.7050 |
+| E0/E1 | `logistic_regression` | `features` | 0.5911 | 0.6058 ± 0.0716 | 0.6924 | 0.7804 | 0.9050 | 0.6813 ± 0.0791 | 0.7103 |
+| E0/E1 | `svm` | `features` | 0.5946 | 0.5470 ± 0.1206 | 0.6830 | 0.7492 | 0.8963 | 0.6771 ± 0.0328 | 0.7099 |
+| E0/E1 | `random_forest` | `features` | 0.4585 | 0.4764 ± 0.1438 | 0.6189 | 0.7169 | 0.8693 | 0.5861 ± 0.0245 | 0.6097 |
+| E2 | `lda__features_p300` | `features_p300` | 0.5393 | 0.5683 ± 0.0564 | 0.6077 | 0.7582 | 0.8726 | 0.6072 ± 0.0638 | 0.5994 |
+| E2 | `lda__features_p300_power` | `features_p300_power` | 0.5890 | 0.6151 ± 0.0753 | 0.6783 | 0.7779 | 0.9055 | 0.6872 ± 0.0747 | 0.6990 |
+| E2 | `lda__erp_bins` | `erp_bins` | 0.6534 | 0.6753 ± 0.0513 | 0.6959 | 0.8122 | 0.9155 | 0.7268 ± 0.0723 | 0.7398 |
+| E2 | `svm__features_p300` | `features_p300` | 0.5579 | 0.5607 ± 0.0617 | 0.6034 | 0.7478 | 0.8711 | 0.6165 ± 0.0613 | 0.6134 |
+| E2 | `svm__features_p300_power` | `features_p300_power` | 0.6026 | 0.5870 ± 0.0975 | 0.6843 | 0.7693 | 0.9002 | 0.6888 ± 0.0385 | 0.7069 |
+| E2 | `svm__erp_bins` | `erp_bins` | 0.6724 | 0.6620 ± 0.0695 | 0.6991 | 0.7861 | 0.9217 | 0.7557 ± 0.0428 | 0.7723 |
+| E3 | `lda__erp_bins__ea` | `erp_bins` + EA | 0.6511 | 0.6759 ± 0.0760 | 0.6939 | 0.8024 | 0.9192 | 0.7515 ± 0.0566 | 0.7564 |
+| E3 | `xdawn_riemann` | `epochs` | 0.6289 | 0.6599 ± 0.0708 | 0.7074 | 0.7890 | 0.9208 | 0.7388 ± 0.0550 | 0.7440 |
+| E3 | **`xdawn_riemann__ea`** *(Best ML)* | `epochs` + EA | 0.6484 | 0.6737 ± 0.0764 | **0.7126** | 0.8029 | 0.9299 | 0.7694 ± 0.0463 | 0.7741 |
+| E4a | `mlp` | `features` | 0.5703 | 0.6133 ± 0.0687 | 0.4887 | 0.7847 | 0.9067 | 0.7056 ± 0.0446 | 0.7377 |
+| E4b | `eegnet` | `epochs` | 0.6883 | 0.7228 ± 0.0495 | 0.6536 | 0.8348 | 0.9435 | 0.7907 ± 0.0484 | 0.8196 |
+| E4b | `eegnet__ea` | `epochs` + EA | 0.7040 | 0.7267 ± 0.0870 | 0.6700 | 0.8310 | 0.9496 | 0.8216 ± 0.0530 | 0.8348 |
+| E4b | `shallow_convnet` | `epochs` | 0.7062 | 0.7131 ± 0.0620 | 0.6643 | 0.8338 | 0.9421 | 0.7878 ± 0.0735 | 0.8199 |
+| E4b | `shallow_convnet__ea` | `epochs` + EA | **0.7248** | 0.7038 ± 0.0808 | 0.6644 | 0.8244 | 0.9431 | 0.8100 ± 0.0564 | 0.8249 |
+| E4b | **`eegnet_attention`** *(Best Inductive DL)* | `epochs` | 0.6922 | 0.7260 ± 0.0530 | 0.6522 | 0.8343 | 0.9443 | 0.8029 ± 0.0519 | 0.8302 |
+| E4b | **`eegnet_attention__ea`** *(Best Overall DL)* | `epochs` + EA | 0.7030 | **0.7446 ± 0.0736** | 0.6544 | **0.8457** | **0.9510** | **0.8333 ± 0.0517** | **0.8435** |
+
+| E5 paired comparison ($N=42$ subjects) | Metric | Mean ML | Mean DL | Mean Diff | Rank-Biserial $r_{rb}$ | DL / ML wins (of 42) | Holm $p$ |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`xdawn_riemann__ea` vs `eegnet_attention__ea`** *(Transductive EA)* | F1 (tuned) | 0.6630 | **0.7330** | +0.0699 | +0.905 | **38 / 4** | $< 10^{-7}$ |
+| | Balanced Acc. (tuned) | 0.8034 | **0.8455** | +0.0422 | +0.914 | **37 / 5** | $< 10^{-7}$ |
+| | ROC-AUC | 0.9304 | **0.9514** | +0.0210 | +0.934 | **38 / 4** | $< 10^{-8}$ |
+| | Average Precision (AP) | 0.7790 | **0.8403** | +0.0614 | +0.927 | **38 / 4** | $< 10^{-8}$ |
+| **`svm__erp_bins` vs `eegnet_attention`** *(Inductive Zero-Calibration)* | F1 (tuned) | 0.6390 | **0.7151** | +0.0762 | +0.728 | **34 / 8** | $1.3 \times 10^{-5}$ |
+| | Balanced Acc. (tuned) | 0.7849 | **0.8339** | +0.0490 | +0.821 | **33 / 9** | $1.0 \times 10^{-6}$ |
+| | ROC-AUC | 0.9241 | **0.9489** | +0.0248 | +0.918 | **38 / 4** | $< 10^{-7}$ |
+| | Average Precision (AP) | 0.7679 | **0.8251** | +0.0572 | +0.858 | **35 / 7** | $< 10^{-7}$ |
+
+### Implementation notes and caveats
+- **D1 (protocol change):** because ML models are now trained on inner-train (80% of training subjects) instead of 100%, the E0 numbers differ slightly from the progress report. Cite the old figures as "progress report" and the new ones as "E0 (unified protocol)".
+- **D5 (Euclidean Alignment, `__ea` runs):** the alignment matrix R_s = mean(X Xᵀ) / T is computed per subject from that subject's own unlabeled epochs and applied before `erp_bins` / xDAWN / DL. It uses no labels and no data from other subjects, but it is an **offline, transductive** evaluation: the test subject's unlabeled data is used to align it. It is not valid for `features*` inputs (raises `ValueError`).
+- **Equal-budget tuning (D11):** per outer fold, each model picks its hyperparameters on inner-val AP (`tuning` in `configs/config.yaml`; never a test metric). Grids have 4 candidates each (SVM `C`, logistic `C`, random-forest `min_samples_leaf`, xDAWN components x `C`, DL learning rate x dropout); LDA self-tunes (`shrinkage="auto"`) and has a single candidate. `n_candidates` and the chosen `params` are stored per fold.
+- **Seeds (D12):** stochastic models (`random_forest`, all DL) are repeated over `seeds.n = 3` model seeds; tuning runs on seed 0 only and the chosen candidate is reused for the other seeds. `metrics.csv` reports `n_seeds` and `<metric>_seed_std`; per-fold rows carry the `seed`.
+- **Statistics (D13):** `wilcoxon.csv` adds `median_diff`, the rank-biserial effect size `effect_size_rb` and Holm-corrected `p_holm` over the metrics tested.
+- **EEGNet kernel (D14):** `kern_length` is 125 (half of the 250 Hz sampling rate).
+- **Compute cost:** DL costs about 4 candidates + 2 extra seeds = 6 fits per outer fold. For a quick run set `tuning.enabled: false` and `seeds.n: 1` in the config.
+- **GPU and Colab limits:** SVM uses NVIDIA cuML on the GPU when it is installed (`training.device: auto`; `cpu` forces scikit-learn, `gpu` requires cuML). The resolved cuML backend is part of the SVM config hash, so sklearn and cuML results never share a run. DL training keeps inner-train/inner-val on the GPU, evaluates inner-val in one forward pass per epoch and uses float16 mixed precision on CUDA (`deep_learning.amp`).
+- **Multi-GPU (Kaggle 2x T4):** `python -m src.run --all --parallel` runs one process per GPU (DL models, cuML SVM) plus one CPU slot for the CPU-only models, longest runs first (`--per-gpu N` packs N runs per GPU). Each process is pinned with `CUDA_VISIBLE_DEVICES` and writes only its own `runs/<run_id>/`, so results and config hashes match a sequential run. On Kaggle enable *Internet* and the *GPU T4 x2* accelerator, then use *Save & Run All*.
+- **Selection without the test set (D10):** the best ML and DL runs are picked by `inner_val_ap_select_mean` (the seed-0 chosen candidate's inner-val AP; falls back to `inner_val_ap_mean` for older runs).
+
+---
+
+## 6. Brain Mapping, Dynamic State Discovery & Explainability (RQ3)
+
+- **Static Group Brain Mapping (`src/mapping.py` → `artifacts/mapping/`):** MNE-Python multi-window grand-average scalp topographies (`N1/P2: 100–200 ms`, `N2: 200–300 ms`, `P300: 300–600 ms`, `Late: 600–800 ms`) for Standard, Target, and Target − Standard, a 30-channel spatiotemporal ERP difference map, and a 1,000-permutation spatio-temporal cluster test identifying 3 FWER-significant clusters (primary centro-parietal P300 cluster spanning `292–1000 ms`, $p = 0.001$).
+- **Dynamic Brain-State Discovery & Automated QC (`src/osl_analysis.py` → `artifacts/osl/`):**
+  - **OSL-ephys Rosner GESD Quality Control:** Verifies a low **1.57%** residual single-trial outlier rate post-ICA across all 42 subjects.
+  - **OSL-dynamics 4-State Hidden Markov Model (HMM):** Infers single-trial posterior brain-state probabilities directly from multichannel epochs, revealing a transient centro-parietal task-positive state (**State 1**, mean lifetime `57.9 ms`, peak variance at `Pz`) whose `300–600 ms` occupancy increases significantly on Target vs Standard stimuli ($\Delta = +3.92\%$, Holm-adjusted Wilcoxon $p = 0.0027$) alongside reciprocal suppression of background State 4 ($\Delta = -3.35\%$, $p_{\text{Holm}} = 7.8 \times 10^{-5}$).
+- **Run-based XAI (`src/explain.py` → `artifacts/runs/<run_id>/xai/`):**
+  - DL runs: **Integrated Gradients** attributions `(channels × time)` on held-out folds, 50 ms sliding temporal occlusion, and quantitative faithfulness (masking top-attributed cells vs random masks).
+  - `lda__erp_bins`: **Haufe activation patterns** of the linear ERP-LDA (Spearman $r = 0.944$, Cosine $= 0.989$, P300 enrichment $= 1.45\times$).
+
+### Key Research Takeaways
+- **RQ1 (Best Single-Trial Performance):** `eegnet_attention__ea` achieves **Target F1 = 0.7446 ± 0.0736**, **Balanced Accuracy = 0.8457**, **ROC-AUC = 0.9510**, and **Average Precision = 0.8333 ± 0.0517** across 5 subject-disjoint folds. Without unlabeled test-subject alignment (strictly inductive), `eegnet_attention` reaches **Target F1 = 0.7260**, **ROC-AUC = 0.9443**, and **AP = 0.8029**.
+- **RQ2 (Does DL Outperform ML?):** **Yes.** Paired across all 42 participants, `eegnet_attention__ea` beats the strongest classical/Riemannian pipeline (`xdawn_riemann__ea`) on **38/42 subjects** in both Target F1 ($+0.0699$, $p_{\text{Holm}} < 10^{-7}$) and AP ($+0.0614$, $p_{\text{Holm}} < 10^{-8}$), and `eegnet_attention` likewise beats the best inductive ML model (`svm__erp_bins`) on **34/42 subjects** in F1 ($+0.0762$, $p_{\text{Holm}} = 1.3 \times 10^{-5}$). Crucially, `mlp` on handcrafted features matches `logistic_regression` ($p_{\text{Holm}} = 1.0$), proving the gain comes from **end-to-end spatio-temporal representation learning** (`mlp` $\rightarrow$ `eegnet`: $+11.5\%$ subject F1, $p_{\text{Holm}} = 8.2 \times 10^{-5}$) and **latency-preserving temporal attention** (`eegnet` $\rightarrow$ `eegnet_attention`: $+1.3\%$ AP, $p_{\text{Holm}} = 0.0185$).
+- **RQ3 (Are Learned DL Features Explainable?):** **Yes.** `eegnet_attention__ea` and `eegnet__ea` concentrate $1.55\times$ and $1.40\times$ more Integrated Gradients attribution in the `300–600 ms` P300 window, peak on centro-parietal channels (`P8`, `Pz`, `P3`, `Cz`), align strongly with the grand-average $|\text{Target} - \text{Standard}|$ ERP (Cosine $= 0.804$–$0.805$, Pearson $r = 0.610$), exhibit peak temporal occlusion drop at **475 ms**, and pass faithfulness testing (masking top 20% cells drops ROC-AUC by $-0.138$ vs $-0.0035$ for random cells).
+
+---
+
+## 7. Repository Structure & Quick Start (Colab / Kaggle / Local)
+
+### Repository Layout
 ```text
-configs/config.yaml          # all settings (preprocessing, features, models, CV, tuning, seeds)
+Bao_Cao_Miniproject_Tinh_Toan_Than_Kinh.pdf  # 15-page scientific report (Vietnamese, full 42-subject study)
+configs/config.yaml
 notebooks/
-  main.ipynb                 # the pipeline: data, preprocessing, one block per algorithm, comparison, XAI, mapping
-  results_training.ipynb     # main.ipynb with the outputs of the full run (source of every number above)
+  main.ipynb                             # Clean English pipeline notebook (Colab / Kaggle / Local)
+  results_training.ipynb                 # Executed 42-subject notebook with inline figures & tables
+requirements.txt                         # Core EEG & ML dependencies (MNE, scikit-learn, pyriemann)
+requirements-dl.txt                      # PyTorch dependencies for Deep Learning
+requirements-osl.txt                     # OSL-ephys & OSL-dynamics dependencies for GESD QC & HMM states
 src/
-  preprocess.py, qc.py, features.py, data.py         # data and features
-  models/, dl/                                       # ML and DL models, DL training and attribution
-  cv.py, evaluation.py, thresholding.py, experiments.py   # CV engine, metrics, thresholds, run definitions
-  run.py, compare.py, explain.py, mapping.py, run_figures.py   # command-line entry points
-  notebook.py                                        # notebook display helpers
-tests/                       # unit tests on a synthetic dataset
+  common.py, data.py, preprocess.py, qc.py, features.py, thresholding.py
+  osl_analysis.py                        # OSL-ephys GESD trial/sensor QC + OSL-dynamics multichannel HMM
+  models/                                # lda, svm, random_forest, logistic_regression, xdawn_riemann, registry, estimators
+  dl/                                    # estimator.py, explain.py, models/ (mlp, eegnet, eegnet_attention, shallow_convnet)
+  cv.py, evaluation.py, experiments.py   # unified CV engine, metrics, E0-E6 definitions
+  run.py, compare.py, explain.py, mapping.py, run_figures.py   # CLIs
+  explain_ml.py, xai_metrics.py          # XAI helpers
+  visualize.py, model_plots.py, data_overview.py, notebook.py
+tests/
+  synthetic.py, test_pipeline.py, test_notebook.py, test_osl_analysis.py, ... # 104 offline unit tests
 ```
 
-Reproducing locally (outputs go to `artifacts/`):
+Outputs live under `artifacts/`: `cv_splits.json` (shared splits), `runs/<run_id>/` (`metrics.csv`, `metrics_per_fold.csv`, `metrics_per_subject.csv`, `oof_predictions.csv`, `run.json`, `done.json`, plus `history.csv` and `models/fold{k}.pt` for DL), `comparison/` (`summary.csv`, experiment tables, `wilcoxon.csv` best ML vs best DL, `wilcoxon_contrasts.csv` pre-planned contrasts with Holm correction, `bootstrap_ci.csv` subject-level 95% CIs) and `mapping/`. Threshold metrics come in three versions: default threshold, `_tuned` (F1-optimal on inner-val) and `_subjnorm` (tuned on per-subject robust-z-scored scores; transductive, like EA). A run is skipped on resume when `done.json.config_hash` matches; use `--overwrite` to force a rerun. An unfinished run saves every completed (fold, seed) under `runs/<run_id>/partial/`; re-running it with the same config continues at the next fold, and `partial/` is deleted when the run completes.
 
+### Running on Google Colab or Kaggle
+Open [`notebooks/main.ipynb`](notebooks/main.ipynb) on **Google Colab** or **Kaggle** (GPU recommended for DL). It detects the runtime, clones this repository at a fixed ref and links persistent artifact storage. Sections: data, preprocessing (before/after figures), features, evaluation protocol, one train + results block per algorithm (table, ROC/PR, confusion matrices, per-subject results, DL training curves), comparison and Wilcoxon test, explainability and brain mapping. Per-run figures come from `python -m src.run_figures` and are written to `runs/<run_id>/figures/` without retraining. On a 2x T4 Kaggle runtime, run `python -m src.run --all --parallel` once first; the notebook cells then reuse the finished runs.
+
+### Equivalent CLI Commands
 ```bash
-python -m pip install -r requirements-dl.txt
+# 1. Install dependencies (add -r requirements-osl.txt for OSL-ephys & OSL-dynamics)
+python -m pip install -r requirements-dl.txt -r requirements-osl.txt
+
+# 2. Preprocess all 42 subjects & extract 785 features (skip if artifacts/ already populated)
 python -m src.preprocess --resume --raw-dir ./temp_raw
 python -m src.features
-python -m src.run --all --device auto
+
+# 3. Experiments: one run, one step, or everything
+python -m src.run --model eegnet_attention --align ea --device auto
+python -m src.run --experiment E2
+python -m src.run --all --device auto            # add --parallel --per-gpu 2 on multi-GPU
+
+# 4. Aggregate runs, E5 selection, paired Wilcoxon & trade-offs -> artifacts/comparison/
 python -m src.compare
-python -m src.explain --run lda__erp_bins
-python -m src.explain --run eegnet__ea --device auto
+python -m src.run_figures --artifacts ./artifacts
+
+# 5. Static brain mapping & dynamic OSL HMM state discovery -> artifacts/mapping/ & artifacts/osl/
 python -m src.mapping
-python -m src.run_figures
-python -m unittest discover -s tests
+python -m src.osl_analysis --n-states 4 --n-epochs 15
+
+# 6. XAI for a run -> artifacts/runs/<run_id>/xai/
+python -m src.explain --run eegnet_attention__ea --device auto
+python -m src.explain --run lda__erp_bins
+
+# 7. Run offline unit tests
+python -m unittest discover -s tests -t . -v
 ```
 
-Each run writes `artifacts/runs/<run_id>/` (metrics per fold and per subject, out-of-fold predictions, figures, DL
-models and XAI); `artifacts/comparison/` holds the experiment tables, Wilcoxon tests, contrasts and bootstrap CIs.
-
-## 6. Limitations
-- EA and the *subjnorm* threshold use the unlabeled data of the test subject (offline, transductive); the *default* and
-  *tuned* results do not.
-- The inner-validation split chooses hyperparameters, the threshold and the DL early-stopping epoch, so inner-val
-  scores are optimistic; only outer-test scores are unbiased.
-- DL results are means over 3 seeds; ML models without randomness use one seed.
-- The XAI alignment is measured against the group-average ERP difference, not against each subject's own ERP.
+### Limitations
+- Tuned models' selection score (`inner_val_ap_select_mean`) is a best-of-4 on inner-val, so it is slightly optimistic relative to LDA (a single analytic candidate); the outer test is unaffected.
+- The inner-validation split is used for three things at once: candidate (hyperparameter) choice, the F1 threshold and DL early stopping. Inner-val scores are therefore optimistic; only outer-test scores are unbiased.

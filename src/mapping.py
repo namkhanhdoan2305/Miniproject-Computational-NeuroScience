@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -36,7 +37,8 @@ def compute_group_erps(x, y, groups):
 
 def _make_mne_info(channels, sfreq):
     info = mne.create_info(ch_names=list(channels), sfreq=float(sfreq), ch_types="eeg")
-    montage = mne.channels.make_standard_montage("standard_1005")
+    name = "colin27_1005" if "colin27_1005" in mne.channels.get_builtin_montages() else "standard_1005"
+    montage = mne.channels.make_standard_montage(name)
     info.set_montage(montage, match_case=False, on_missing="warn")
     return info
 
@@ -61,8 +63,9 @@ def cluster_test(x, y, groups, channels, sfreq, times, n_permutations=1000, seed
 
     info = _make_mne_info(channels, sfreq)
     adjacency, _ = mne.channels.find_ch_adjacency(info, "eeg")
+    rng_key = "rng" if "rng" in inspect.signature(mne.stats.spatio_temporal_cluster_1samp_test).parameters else "seed"
     t_obs, clusters, p_values, _ = mne.stats.spatio_temporal_cluster_1samp_test(
-        data, adjacency=adjacency, n_permutations=n_permutations, seed=seed,
+        data, adjacency=adjacency, n_permutations=n_permutations, **{rng_key: seed},
         out_type="mask", tail=0, verbose=False,
     )
     rows = []

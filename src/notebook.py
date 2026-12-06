@@ -35,13 +35,17 @@ def _git(*arguments, cwd=None):
     subprocess.run(["git", *arguments], check=True, cwd=cwd)
 
 
+def _in_kaggle() -> bool:
+    return Path("/kaggle/working").exists()
+
+
 def setup_environment(repo_url, ref="main"):
     """Return (repo_dir, artifacts_dir, raw_dir) for Colab, Kaggle or a local checkout.
 
     On Colab/Kaggle the repo is cloned when absent and pinned to ``ref`` (branch, tag or commit); it is never pulled.
     """
     in_colab = "google.colab" in sys.modules
-    in_kaggle = Path("/kaggle/working").exists()
+    in_kaggle = _in_kaggle()
     name = repo_url.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
     if in_colab:
         from google.colab import drive
@@ -57,9 +61,10 @@ def setup_environment(repo_url, ref="main"):
     if in_colab or in_kaggle:
         if not repo.exists():
             _git("clone", repo_url, str(repo))
-        else:
+            _git("checkout", ref, cwd=repo)
+        elif (repo / ".git").exists():
             _git("fetch", "--all", "--tags", cwd=repo)
-        _git("checkout", ref, cwd=repo)
+            _git("checkout", ref, cwd=repo)
         os.chdir(repo)
     artifacts.mkdir(parents=True, exist_ok=True)
     print(f"Repo: {repo}\nArtifacts: {artifacts}\nRaw: {raw}")
@@ -187,6 +192,50 @@ def show_comparison_figures(artifacts, *names):
             continue
         display(Markdown(COMPARISON_CAPTIONS[name]))
         display(Image(filename=str(path)))
+
+
+def show_tradeoffs(artifacts):
+    """Display inductive (zero-calibration) Wilcoxon results, operational trade-offs table and calibration/SNR plots."""
+    from IPython.display import Image, Markdown, display
+
+    from .run_figures import plot_tradeoffs_and_calibration
+    root = Path(artifacts)
+    ind_path = root / "comparison" / "wilcoxon_inductive.csv"
+    if ind_path.exists() and len(pd.read_csv(ind_path)):
+        display(Markdown("### Strictly inductive comparison (no Euclidean Alignment): best ML vs best DL"))
+        display(pd.read_csv(ind_path).round(4))
+    tr_path = root / "comparison" / "tradeoffs.csv"
+    if tr_path.exists():
+        display(Markdown("### Operational trade-offs (compute cost, model size and accuracy)"))
+        display(pd.read_csv(tr_path).round(4))
+    fig_path = root / "comparison" / "tradeoffs_and_calibration.png"
+    plot_tradeoffs_and_calibration(root, fig_path)
+    if fig_path.exists():
+        display(Markdown("Compute-vs-AP frontier, probability calibration curves and per-subject P300 SNR error analysis."))
+        display(Image(filename=str(fig_path)))
+
+
+def show_osl_analysis(artifacts):
+    """Display OSL-ephys GESD quality control and OSL-dynamics HMM brain-state mapping outputs."""
+    from IPython.display import Image, Markdown, display
+
+    root = Path(artifacts) / "osl"
+    if not root.exists():
+        print("OSL outputs not found under", root)
+        return
+    state_csv = root / "osl_state_summary.csv"
+    if state_csv.exists():
+        display(Markdown("### OSL-dynamics HMM brain-state summary"))
+        display(pd.read_csv(state_csv).round(4))
+    for name, caption in (
+        ("osl_gesd_qc.png", "OSL-ephys Generalized ESD (GESD) post-preprocessing trial and channel outlier diagnostics."),
+        ("osl_state_topographies.png", "OSL-dynamics HMM inferred brain states: scalp mean activation, relative variance and transition matrix."),
+        ("osl_evoked_state_dynamics.png", "Stimulus-locked dynamic brain-state recruitment (Target vs Standard posterior state probabilities)."),
+    ):
+        path = root / name
+        if path.exists():
+            display(Markdown(caption))
+            display(Image(filename=str(path)))
 
 
 def pack_results(artifacts, name="oddball_results.zip"):

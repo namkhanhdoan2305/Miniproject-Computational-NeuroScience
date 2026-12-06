@@ -328,7 +328,8 @@ def plot_spatial_filters(root: Path, run_id: str, path: Path, fold: int = 1) -> 
     weights = ckpt["state_dict"]["spatial.0.weight"].numpy()[:, 0, :, 0]  # (F1*D, channels)
     channels = [str(c) for c in np.load(root / "ch_names.npy", allow_pickle=False)]
     info = mne.create_info(channels, 250.0, "eeg")
-    info.set_montage(mne.channels.make_standard_montage("standard_1005"), match_case=False, on_missing="ignore")
+    mname = "colin27_1005" if "colin27_1005" in mne.channels.get_builtin_montages() else "standard_1005"
+    info.set_montage(mne.channels.make_standard_montage(mname), match_case=False, on_missing="ignore")
     cols = 8
     rows = int(np.ceil(len(weights) / cols))
     fig, axes = plt.subplots(rows, cols, figsize=(2.1 * cols, 2.3 * rows), squeeze=False)
@@ -369,6 +370,96 @@ def make_comparison_figures(root: Path) -> dict[str, Path]:
     return made
 
 
+def plot_tradeoffs_and_calibration(root: Path, path: Path) -> Path | None:
+    """Three-panel diagnostic figure: Pareto compute vs AP, DL probability calibration, and subject SNR vs F1."""
+    from scipy.stats import spearmanr
+    from sklearn.calibration import calibration_curve
+
+    root = Path(root)
+    best = best_run_per_algorithm(root)
+    if not best:
+        return None
+    fig, axes = plt.subplots(1, 3, figsize=(18.5, 5.5))
+    ax_pareto, ax_cal, ax_snr = axes
+
+    # Panel 1: Compute time per fold vs outer-test Average Precision
+    for algorithm, run_id in best.items():
+        row = pd.read_csv(root / "runs" / run_id / "metrics.csv").iloc[0]
+        sec = max(float(row.get("fit_seconds_mean", 0.01)), 1e-3)
+        ap = float(row["average_precision_mean"])
+        fam = str(row.get("family", "ML"))
+        color = "#D55E00" if fam == "DL" else "#0072B2"
+        marker = "s" if str(row.get("align", "")) == "ea" else "o"
+        n_params = row.get("n_params")
+        label_txt = _label(algorithm, run_id)
+        if pd.notna(n_params) and float(n_params) > 0:
+            label_txt += f" ({int(float(n_params))/1e3:.1f}k)"
+        ax_pareto.scatter(sec, ap, s=70, color=color, marker=marker, alpha=0.88, zorder=3)
+        ax_pareto.annotate(label_txt, (sec, ap), textcoords="offset points", xytext=(5, 4), fontsize=7.5)
+    ax_pareto.set_xscale("log")
+    ax_pareto.set(xlabel="Training time per outer fold (s, log scale)",
+                  ylabel="Outer-test Average Precision (AP)",
+                  title="Operational Trade-off: Compute Cost vs AP\n(blue=ML, orange=DL; square=EA, circle=Inductive)")
+    ax_pareto.grid(alpha=0.3, which="both")
+
+    # Panel 2: Calibration curve of probability-scoring models (shows class-weight prior shift)
+    ax_cal.plot([0, 1], [0, 1], "k--", lw=0.9, label="Perfect calibration")
+    for i, (algorithm, run_id) in enumerate(best.items()):
+        oof = _seed0(pd.read_csv(root / "runs" / run_id / "oof_predictions.csv"))
+        scores = oof["score"].to_numpy(dtype=float)
+        if scores.min() < -1e-6 or scores.max() > 1.0 + 1e-6:
+            continue  # decision_function margins are unbounded, skip reliability curve
+        prob_true, prob_pred = calibration_curve(oof["y_true"].to_numpy(dtype=int), np.clip(scores, 0.0, 1.0), n_bins=8)
+        ax_cal.plot(prob_pred, prob_true, "o-", lw=1.4, markersize=4, color=f"C{i % 10}", label=_label(algorithm, run_id))
+    ax_cal.axhline(0.1404, color="gray", ls=":", lw=0.8, label="True Target prevalence")
+    ax_cal.set(xlim=(0, 1), ylim=(0, 1), xlabel="Mean predicted P(Target)",
+               ylabel="Empirical Target fraction",
+               title="Probability Calibration (explains weighted-BCE shift)")
+    ax_cal.legend(fontsize=7.5, loc="upper left")
+    ax_cal.grid(alpha=0.3)
+
+    # Panel 3: Slice error analysis — Per-subject physiological P300 SNR vs Best-DL Target F1
+    wil_path = root / "comparison" / "wilcoxon.csv"
+    target_run = pd.read_csv(wil_path)["run_b"].iloc[0] if wil_path.exists() and len(pd.read_csv(wil_path)) else next(iter(best.values()))
+    sub_df = pd.read_csv(root / "runs" / target_run / "metrics_per_subject.csv").set_index("subject")
+    if (root / "X.npy").exists() and (root / "times.npy").exists() and (root / "ch_names.npy").exists():
+        x = np.load(root / "X.npy", mmap_mode="r", allow_pickle=False)
+        y = np.load(root / "y.npy", mmap_mode="r", allow_pickle=False)
+        groups = np.load(root / "groups.npy", mmap_mode="r", allow_pickle=False)
+        times = np.load(root / "times.npy", allow_pickle=False)
+        chs = [str(c) for c in np.load(root / "ch_names.npy", allow_pickle=False)]
+        pz_idx = chs.index("Pz") if "Pz" in chs else 0
+        w_mask = (times >= 0.3) & (times <= 0.6)
+        snr_map = {}
+        for s in sub_df.index:
+            m = groups == s
+            if (m & (y == 1)).any() and (m & (y == 0)).any():
+                xp = np.asarray(x[m, pz_idx][:, w_mask], dtype=np.float64) * 1e6
+                ys = y[m]
+                diff_rms = float(np.sqrt(np.mean((xp[ys == 1].mean(axis=0) - xp[ys == 0].mean(axis=0)) ** 2)))
+                noise_sd = float(np.std(xp)) + 1e-9
+                snr_map[s] = diff_rms / noise_sd
+        snr_s = pd.Series(snr_map)
+        common = sub_df.index.intersection(snr_s.index)
+        xv = snr_s.loc[common].to_numpy(dtype=float)
+        yv = sub_df.loc[common, "f1_tuned"].to_numpy(dtype=float)
+        r_sp, p_sp = spearmanr(xv, yv)
+        ax_snr.scatter(xv, yv, s=34, color="#009E73", alpha=0.8)
+        if len(xv) >= 2:
+            coef = np.polyfit(xv, yv, 1)
+            xs = np.linspace(xv.min(), xv.max(), 50)
+            ax_snr.plot(xs, np.polyval(coef, xs), "k--", lw=1.1)
+        ax_snr.set(xlabel="Subject Pz P300 Effect-to-Noise Ratio (300–600 ms)",
+                   ylabel=f"{target_run} Tuned F1",
+                   title=f"Subject Error Analysis: SNR vs Decoding F1\n(Spearman r={r_sp:.3f}, p={p_sp:.2e})")
+    else:
+        ax_snr.axis("off")
+    ax_snr.grid(alpha=0.3)
+    fig.tight_layout()
+    save_figure(fig, path)
+    return path
+
+
 def run(root: Path, run_ids: list[str] | None = None, overwrite: bool = False) -> None:
     root = Path(root)
     if run_ids is None:
@@ -383,6 +474,7 @@ def run(root: Path, run_ids: list[str] | None = None, overwrite: bool = False) -
         (root / "comparison").mkdir(exist_ok=True)
         plot_algorithms_overview(root, root / "comparison" / "algorithms_overview.png")
         make_comparison_figures(root)
+        plot_tradeoffs_and_calibration(root, root / "comparison" / "tradeoffs_and_calibration.png")
 
 
 def main():

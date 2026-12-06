@@ -44,6 +44,7 @@ CONTRASTS = (
     ("logistic_regression", "mlp", "neural vs linear classifier on the same features"),
     ("mlp", "eegnet", "learned from raw EEG vs handcrafted features"),
     ("eegnet", "eegnet_attention", "temporal attention"),
+    ("eegnet__ea", "eegnet_attention__ea", "temporal attention (with EA)"),
 )
 BOOTSTRAP_METRICS = ("f1_tuned", "f1_subjnorm", "balanced_accuracy_tuned", "balanced_accuracy_subjnorm",
                      "roc_auc", "average_precision")
@@ -258,6 +259,29 @@ def run(config: dict) -> None:
         LOGGER.warning("Only %s runs found; Wilcoxon needs both ML and DL, writing an empty wilcoxon.csv.", sorted(families))
         wil = pd.DataFrame(columns=WILCOXON_COLUMNS)
     wil.to_csv(out / "wilcoxon.csv", index=False)
+    inductive = summary[summary["align"].fillna("") == ""]
+    if {"ML", "DL"} <= set(inductive["family"]):
+        best_ml_ind, best_dl_ind = select_best(inductive, "ML"), select_best(inductive, "DL")
+        LOGGER.info("Best Inductive ML: %s; best Inductive DL: %s", best_ml_ind, best_dl_ind)
+        wil_ind = pd.DataFrame([paired_wilcoxon(root, best_ml_ind, best_dl_ind, m) for m in WILCOXON_METRICS])
+        wil_ind["p_holm"] = holm(wil_ind["p_value"])
+        wil_ind = wil_ind[WILCOXON_COLUMNS]
+    else:
+        wil_ind = pd.DataFrame(columns=WILCOXON_COLUMNS)
+    wil_ind.to_csv(out / "wilcoxon_inductive.csv", index=False)
+
+    tradeoff_cols = [
+        c for c in (
+            "run_id", "model", "family", "input", "align", "n_params", "n_seeds",
+            "fit_seconds_mean", "fit_seconds_std", "inner_val_ap_select_mean",
+            "roc_auc_mean", "average_precision_mean", "f1_mean", "f1_tuned_mean",
+            "f1_subjnorm_mean", "balanced_accuracy_tuned_mean", "balanced_accuracy_subjnorm_mean",
+        ) if c in summary.columns
+    ]
+    sort_col = "average_precision_mean" if "average_precision_mean" in summary.columns else "run_id"
+    summary[tradeoff_cols].sort_values(sort_col, ascending=(sort_col == "run_id")).to_csv(
+        out / "tradeoffs.csv", index=False
+    )
     finished = set(summary["run_id"])
     planned_contrasts(root, finished).to_csv(out / "wilcoxon_contrasts.csv", index=False)
     ci = [row for run_id in sorted(finished) for row in bootstrap_ci(root, run_id)]

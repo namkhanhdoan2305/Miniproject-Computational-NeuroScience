@@ -147,7 +147,8 @@ class NotebookTests(unittest.TestCase):
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(self.root)
-        repo, art, raw = setup_environment("https://example.invalid/x.git")
+        with patch("src.notebook._in_kaggle", return_value=False):
+            repo, art, raw = setup_environment("https://example.invalid/x.git")
         self.assertEqual(art, repo / "artifacts")
         self.assertEqual(raw, repo / "temp_raw")
 

@@ -1,0 +1,3 @@
+# Optional OSL toolbox dependencies for dynamic brain-state mapping & GESD quality control (src/osl_analysis.py).
+osl-dynamics>=3.0,<4
+osl-ephys>=2.0,<3
